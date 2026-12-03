@@ -79,4 +79,15 @@ std::optional<FoundDevice> open_device(const std::wstring& instance_id) {
     return FoundDevice{.set = std::move(set), .data = data};
 }
 
+bool is_osplay_device(const std::wstring& instance_id) {
+    const std::wstring key =
+        L"SYSTEM\\CurrentControlSet\\Enum\\" + instance_id + L"\\Device Parameters";
+    // Room for any program's name: a longer value belongs to no one Osplay knows.
+    std::wstring owner(64, L'\0');
+    auto bytes = static_cast<DWORD>(owner.size() * sizeof(wchar_t));
+    return RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), kVddDeviceOwnerValue, RRF_RT_REG_SZ,
+                        nullptr, owner.data(), &bytes) == ERROR_SUCCESS &&
+           _wcsicmp(owner.c_str(), kVddDeviceOwner) == 0;
+}
+
 } // namespace osplay::win

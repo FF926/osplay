@@ -55,10 +55,18 @@ void RequestHandler::reset() {
     if (!devices_.is_installed()) {
         return;
     }
+    // Osplay's devices only: another program's devices with the same driver keep their monitors.
     if (const auto removed = disable_from(0); !removed) {
         log_.error("Could not disable the virtual display devices during reset");
     } else if (*removed > 0) {
         log_.info("Virtual monitors removed (reset): " + std::to_string(*removed));
+    }
+    std::string left;
+    for (const std::string& instance : devices_.others()) {
+        left += (left.empty() ? "" : ", ") + instance;
+    }
+    if (!left.empty()) {
+        log_.info("Left alone, not Osplay's: " + left);
     }
 }
 
@@ -75,7 +83,8 @@ Response RequestHandler::configure(const std::vector<MonitorConfig>& monitors) {
         log_.warning("Rejected configure: value out of range");
         return with(ResultCode::ValueOutOfRange);
     }
-    if (!settings_.write(render_vdd_settings(monitors))) {
+    // Another program's devices read the same file when they start: the modes they need stay in it.
+    if (!settings_.write(render_vdd_settings(monitors, settings_.read()))) {
         log_.error("Could not write the virtual display driver settings");
         return with(ResultCode::ConfigWriteFailed);
     }

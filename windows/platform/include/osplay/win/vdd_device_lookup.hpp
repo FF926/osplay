@@ -18,6 +18,12 @@ namespace osplay::win {
 /// Hardware ID the driver's root-enumerated devices are installed with (MttVDD.inf).
 inline constexpr const wchar_t* kVddHardwareId = L"Root\\MttVDD";
 
+/// Other programs install devices with this driver too, under the same hardware ID. A device is
+/// Osplay's to use and control only when it carries Osplay's owner mark: this value under its
+/// Device Parameters key, which the helper writes to every device it creates and to no other.
+inline constexpr const wchar_t* kVddDeviceOwnerValue = L"ManagedBy";
+inline constexpr const wchar_t* kVddDeviceOwner = L"Osplay";
+
 /// The display adapter device class (GUID_DEVCLASS_DISPLAY in devguid.h).
 inline constexpr GUID kDisplayDeviceClass{
     .Data1 = 0x4d36e968,
@@ -41,5 +47,9 @@ struct FoundDevice {
 
 /// The present device with this instance ID, if any.
 [[nodiscard]] std::optional<FoundDevice> open_device(const std::wstring& instance_id);
+
+/// Whether Osplay created this device: it carries Osplay's owner mark. False for a device that
+/// was never marked, whoever made it, so that it stays untouched.
+[[nodiscard]] bool is_osplay_device(const std::wstring& instance_id);
 
 } // namespace osplay::win

@@ -69,6 +69,18 @@ std::set<std::wstring> vdd_driver_packages() {
     return packages;
 }
 
+/// Instance IDs of the present devices with the driver's hardware ID that are not Osplay's:
+/// another program's, or one from an earlier Osplay that cannot be told from it.
+std::vector<std::wstring> devices_of_others() {
+    std::vector<std::wstring> others;
+    for (const std::wstring& instance : win::device_instances(win::kVddHardwareId)) {
+        if (!win::is_osplay_device(instance)) {
+            others.push_back(instance);
+        }
+    }
+    return others;
+}
+
 } // namespace
 
 int ensure_vdd_device() {
@@ -77,22 +89,39 @@ int ensure_vdd_device() {
     if (devices.count() > 0) {
         return 0;
     }
+    // Another program's device with this driver is not taken over: Osplay adds one of its own.
+    if (!devices.others().empty()) {
+        std::cout
+            << "Leaving another program's Virtual Display Driver device alone; adding one for "
+               "Osplay.\n";
+    }
     if (!devices.add()) {
         std::cerr << "Could not add the Virtual Display Driver device; is its driver package "
                      "installed (pnputil /add-driver MttVDD.inf)?\n";
         return 1;
     }
-    std::cout << "Virtual Display Driver device added.\n";
+    std::cout << "Virtual display device added.\n";
     return 0;
 }
 
 int remove_vdd_devices() {
+    // Only Osplay's devices go. Another program's devices stay, and then so does the settings
+    // file, which their devices read when they start.
     int failures = 0;
     for (const std::wstring& instance : win::device_instances(win::kVddHardwareId)) {
+        if (!win::is_osplay_device(instance)) {
+            continue;
+        }
         auto device = win::open_device(instance);
         if (!device || !SetupDiCallClassInstaller(DIF_REMOVE, device->set.get(), &device->data)) {
             ++failures;
         }
+    }
+    if (const auto others = devices_of_others(); !others.empty()) {
+        std::cout << "Left " << others.size()
+                  << " virtual display device(s) that are not Osplay's alone, and the driver "
+                     "settings with them.\n";
+        return failures == 0 ? 0 : 1;
     }
     ConsoleLog log;
     VddSettingsFile settings(log);
@@ -108,7 +137,14 @@ int remove_vdd_devices() {
 }
 
 int remove_vdd_driver_package() {
+    // A device of another program still runs on the package, so the driver stays in the store.
+    if (const auto others = devices_of_others(); !others.empty()) {
+        std::cout << "The Virtual Display Driver package stays: " << others.size()
+                  << " device(s) that are not Osplay's still use it.\n";
+        return 0;
+    }
     int failures = 0;
+
     for (const std::wstring& package : vdd_driver_packages()) {
         if (!SetupUninstallOEMInfW(package.c_str(), SUOI_FORCEDELETE, nullptr)) {
             ++failures;

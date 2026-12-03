@@ -1,11 +1,13 @@
 // OsplayHelper: privileged Windows service that adds and removes the virtual monitors.
-//   OsplayHelper.exe --install        add the first driver device if none exists, then register
-//                                     the auto-start service (or repoint an existing one) and
-//                                     start it (admin)
+//   OsplayHelper.exe --install        add the first driver device if Osplay owns none, then
+//                                     register the auto-start service (or repoint an existing one)
+//                                     and start it (admin)
 //   OsplayHelper.exe --stop           stop the service so an upgrade can replace its files (admin)
-//   OsplayHelper.exe --uninstall      stop and remove the service, every driver device and the
-//                                     driver settings (admin)
-//   OsplayHelper.exe --remove-driver  remove the driver package from the driver store (admin)
+//   OsplayHelper.exe --uninstall      stop and remove the service, Osplay's driver devices and,
+//                                     when no other program's device is left, the driver settings
+//                                     (admin)
+//   OsplayHelper.exe --remove-driver  remove the driver package from the driver store (admin);
+//                                     it stays while another program's device uses it
 //   OsplayHelper.exe                  entry point used by the Service Control Manager
 #include "service_host.hpp"
 #include "service_installer.hpp"

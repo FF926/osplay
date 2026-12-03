@@ -139,7 +139,7 @@ std::optional<MonitorCandidate> describe(HMONITOR monitor,
 std::vector<MonitorCandidate> active_physical_monitors() {
     const PhysicalPixelsScope scope;
     // Fails when the driver is absent or idle: nothing to skip.
-    const auto vdd = vdd_gdi_device_names();
+    const auto vdd = vdd_gdi_device_names(VddScope::Any);
     const auto details = path_details();
     std::vector<HMONITOR> handles;
     EnumDisplayMonitors(nullptr, nullptr, collect_monitor, reinterpret_cast<LPARAM>(&handles));
