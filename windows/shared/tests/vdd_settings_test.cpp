@@ -23,7 +23,8 @@ std::size_t count_of(const std::string& haystack, const std::string& needle) {
     return count;
 }
 
-constexpr MonitorConfig kMac{
+// const, not constexpr: MSVC rejects a constant MonitorConfig, whose gpu_name is a std::string.
+const MonitorConfig kMac{
     .width = 3456, .height = 2234, .refresh_millihertz = 60'000, .gpu_name = ""};
 
 TEST(VddSettings, DescribesExactlyOneMonitorWithOneMode) {
