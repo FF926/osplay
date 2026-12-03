@@ -305,11 +305,13 @@ The installer (`windows/installer/Osplay.iss`, English and Turkish) needs admini
 
 An upgrade stops the service first (`OsplayHelper.exe --stop`) and keeps the driver devices, so
 Windows keeps the virtual monitors' arrangement; the accessory driver is replaced with a newly
-signed one. Uninstalling closes Osplay, runs `OsplayHelper.exe --uninstall` (the service, every
-driver device and the driver settings), asks whether to remove the driver package too
+signed one. Uninstalling closes Osplay, runs `OsplayHelper.exe --uninstall` (the service, Osplay's
+driver devices and the driver settings), asks whether to remove the driver package too
 (`--remove-driver`; a silent uninstall removes it), removes the accessory driver and its
 certificate (`AccessoryDriver.ps1 -Remove`), removes UsbDk if Osplay installed it, and deletes the
-firewall rule, the "Start with Windows" entry and the helper's logs. Paired devices and
+firewall rule, the "Start with Windows" entry and the helper's logs. Only devices Osplay created
+carry its owner mark and are removed: a device of another program that uses the same driver stays,
+and with it the driver settings and the driver package. Paired devices and
 settings in `%APPDATA%` stay for a reinstall. The setup log is in `%TEMP%` (`Setup Log *.txt`).
 
 ### Virtual monitor (developer setup)
@@ -325,7 +327,7 @@ built as above). For a development build:
    .\OsplayHelper.exe --install
    ```
 
-   `--install` adds the first driver device when there is none and registers the service, or
+   `--install` adds the first driver device when Osplay owns none and registers the service, or
    repoints an existing one at this executable. Without an installed Osplay the driver package must
    be in the driver store first: unpack `VirtualDisplayDriver-x86.Driver.Only.zip` from the
    driver's [release 25.7.23](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/25.7.23)
@@ -334,13 +336,18 @@ built as above). For a development build:
 
    Windows adds an 800×600 monitor as soon as a driver device exists; OsplayHelper disables it
    again when it starts. OsplayHelper adds a device per virtual monitor itself (two monitors on one
-   device stall the desktop), and keeps the extra ones disabled.
+   device stall the desktop), and keeps the extra ones disabled. Only devices OsplayHelper created
+   carry its owner mark (`ManagedBy` under the device's `Device Parameters` key) and are enabled,
+   disabled or removed; a device of another program that uses the same driver is left alone. The
+   driver's settings file (`vdd_settings.xml`) is shared with such devices too: Osplay rewrites
+   only its own modes in it and keeps theirs.
 
    Reinstall after rebuilding the helper (the engine refuses a helper that speaks another protocol
    version with "helper not trusted/unavailable"); stop it with `sc.exe stop OsplayHelper` before
    the build replaces its executable. Running the installed copy's `--install` again
    (`"$env:ProgramFiles\Osplay\OsplayHelper.exe" --install`) points the service back at the
-   release. `--uninstall` removes the service, the driver devices and the driver settings. The log
+   release. `--uninstall` removes the service, Osplay's driver devices and the driver settings
+   (the last two stay while another program's device still uses the driver). The log
    is `%ProgramData%\Osplay\logs\helper.log`.
 
 2. Drive the monitor from a **normal** (non-administrator) command line with the developer tool:
