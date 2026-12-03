@@ -29,7 +29,9 @@ DEVMODEW mode_for(const VirtualMonitorConfig& config) {
 } // namespace
 
 Result GdiDisplayModeApplier::current_monitors() {
-    auto names = vdd_gdi_device_names();
+    // Only Osplay's own devices: a monitor that another program's device with the same driver
+    // shows while these are counted is not one that just arrived for Osplay.
+    auto names = vdd_gdi_device_names(VddScope::Osplay);
     if (!names && names.error() == DisplayError::MonitorNotFound) {
         return std::vector<std::wstring>{};
     }

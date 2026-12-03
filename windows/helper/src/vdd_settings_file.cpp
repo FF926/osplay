@@ -2,6 +2,8 @@
 
 #include "helper_constants.hpp"
 
+#include <osplay/win/vdd_settings.hpp>
+
 #include <windows.h>
 
 #include <array>
@@ -40,6 +42,34 @@ bool VddSettingsFile::remove() {
     std::error_code directory_error;
     std::filesystem::remove(directory, directory_error);
     return true;
+}
+
+std::string VddSettingsFile::read() {
+    const std::filesystem::path target = settings_directory() / kVddSettingsFileName;
+    // Another program may be replacing the file at the same moment; sharing keeps that harmless.
+    const std::unique_ptr<void, HandleCloser> file(CreateFileW(
+        target.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (file.get() == INVALID_HANDLE_VALUE) {
+        return {}; // no settings yet
+    }
+    std::string contents;
+    std::array<char, 4096> buffer{};
+    for (DWORD read = 1; read > 0;) {
+        read = 0;
+        if (!ReadFile(file.get(), buffer.data(), static_cast<DWORD>(buffer.size()), &read,
+                      nullptr)) {
+            log_.warning("Cannot read the driver settings file, error " +
+                         std::to_string(GetLastError()));
+            return {};
+        }
+        contents.append(buffer.data(), read);
+        if (contents.size() > win::kMaxVddSettingsBytes) {
+            // Not a file this makes sense of; it is replaced whole rather than read to its end.
+            return {};
+        }
+    }
+    return contents;
 }
 
 bool VddSettingsFile::write(const std::string& contents) {

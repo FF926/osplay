@@ -10,6 +10,7 @@
 #include <newdev.h>
 
 #include <algorithm>
+#include <cwchar>
 #include <memory>
 #include <optional>
 #include <string>
@@ -27,16 +28,10 @@ using Key = std::unique_ptr<std::remove_pointer_t<HKEY>, KeyCloser>;
 /// From its next start the device runs in a driver host process of its own: the value the INF
 /// directive UmdfHostProcessSharing = ProcessSharingDisabled writes, and a device group of its own
 /// (the INF puts every device in "MttVDDGroup", which keeps them in one process regardless).
-bool isolate_host_process(HDEVINFO set, SP_DEVINFO_DATA& data, const std::wstring& instance) {
-    HKEY raw_parameters =
-        SetupDiCreateDevRegKeyW(set, &data, DICS_FLAG_GLOBAL, 0, DIREG_DEV, nullptr, nullptr);
-    if (raw_parameters == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    const Key parameters(raw_parameters);
+bool isolate_host_process(HKEY parameters, const std::wstring& instance) {
     HKEY raw_wudf = nullptr;
-    if (RegCreateKeyExW(parameters.get(), kWudfSubKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr,
-                        &raw_wudf, nullptr) != ERROR_SUCCESS) {
+    if (RegCreateKeyExW(parameters, kWudfSubKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &raw_wudf,
+                        nullptr) != ERROR_SUCCESS) {
         return false;
     }
     const Key wudf(raw_wudf);
@@ -54,6 +49,17 @@ bool isolate_host_process(HDEVINFO set, SP_DEVINFO_DATA& data, const std::wstrin
                           group_bytes) == ERROR_SUCCESS;
 }
 
+/// Marks the device as Osplay's: a value in its Device Parameters key. The helper enables,
+/// disables and removes only devices that carry the mark, so a device that could not be marked
+/// would stay as it is for good; add() takes such a device back out.
+bool mark_as_osplays(HKEY parameters) {
+    const auto bytes =
+        static_cast<DWORD>((std::wcslen(win::kVddDeviceOwner) + 1) * sizeof(wchar_t));
+    return RegSetValueExW(parameters, win::kVddDeviceOwnerValue, 0, REG_SZ,
+                          reinterpret_cast<const BYTE*>(win::kVddDeviceOwner),
+                          bytes) == ERROR_SUCCESS;
+}
+
 std::optional<std::wstring> instance_id(HDEVINFO set, SP_DEVINFO_DATA& data) {
     std::wstring id(MAX_DEVICE_ID_LEN, L'\0');
     DWORD length = 0;
@@ -66,27 +72,58 @@ std::optional<std::wstring> instance_id(HDEVINFO set, SP_DEVINFO_DATA& data) {
     return id;
 }
 
+/// A device's Device Parameters key, opened for writing: where its owner mark and its driver host
+/// settings live. Empty when Windows would not open it.
+Key open_parameters(HDEVINFO set, SP_DEVINFO_DATA& data) {
+    HKEY raw =
+        SetupDiCreateDevRegKeyW(set, &data, DICS_FLAG_GLOBAL, 0, DIREG_DEV, nullptr, nullptr);
+    if (raw == INVALID_HANDLE_VALUE) {
+        return nullptr;
+    }
+    return Key{raw};
+}
+
+/// The instance ID as UTF-8, for the log.
+std::string utf8(const std::wstring& text) {
+    const int size =
+        WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string converted(size > 0 ? static_cast<std::size_t>(size - 1) : 0U, '\0');
+    if (!converted.empty()) {
+        WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, converted.data(), size, nullptr, nullptr);
+    }
+    return converted;
+}
+
 } // namespace
 
 const std::vector<std::wstring>& VddDevices::instances() {
-    const std::vector<std::wstring> present = win::device_instances(win::kVddHardwareId);
+    // Only Osplay's devices are named here, in Windows' order the first time around. Another
+    // program's devices, and ones from before devices were marked, stay out of every index.
+    std::vector<std::wstring> mine;
+    for (const std::wstring& instance : win::device_instances(win::kVddHardwareId)) {
+        if (win::is_osplay_device(instance)) {
+            mine.push_back(instance);
+        }
+    }
     std::erase_if(order_, [&](const std::wstring& known) {
-        return std::ranges::find(present, known) == present.end();
+        return std::ranges::find(mine, known) == mine.end();
     });
-    for (const std::wstring& instance : present) {
+    for (const std::wstring& instance : mine) {
         if (std::ranges::find(order_, instance) == order_.end()) {
             order_.push_back(instance);
-            isolate(instance);
         }
     }
     return order_;
 }
 
-void VddDevices::isolate(const std::wstring& instance) {
-    auto device = win::open_device(instance);
-    if (!device || !isolate_host_process(device->set.get(), device->data, instance)) {
-        log_.warning("Could not give a virtual display device its own driver process");
+std::vector<std::string> VddDevices::others() {
+    std::vector<std::string> others;
+    for (const std::wstring& instance : win::device_instances(win::kVddHardwareId)) {
+        if (!win::is_osplay_device(instance)) {
+            others.push_back(utf8(instance));
+        }
     }
+    return others;
 }
 
 bool VddDevices::is_installed() {
@@ -137,9 +174,18 @@ bool VddDevices::add() {
     // applies from its next start. Restarting it now stalls for a minute, so devices added in one
     // request share a process until then (issue #30).
     const auto instance = instance_id(set.get(), data);
-    if (!instance || !isolate_host_process(set.get(), data, *instance)) {
+    const Key parameters = instance ? open_parameters(set.get(), data) : nullptr;
+    if (!instance || !parameters || !mark_as_osplays(parameters.get())) {
+        // A device without the mark is no one's to switch off: it would show a monitor for good.
+        static_cast<void>(SetupDiCallClassInstaller(DIF_REMOVE, set.get(), &data));
+        log_.error("Could not mark the new virtual display device as Osplay's, error " +
+                   std::to_string(GetLastError()) + "; it was removed again");
+        return false;
+    }
+    if (!isolate_host_process(parameters.get(), instance.value())) {
         log_.warning("Could not give the new virtual display device its own driver process");
     }
+    log_.info("Virtual display device " + utf8(instance.value()) + " added and marked as Osplay's");
     return true;
 }
 

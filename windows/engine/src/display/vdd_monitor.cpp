@@ -62,9 +62,14 @@ std::vector<std::wstring> find_gdi_device_names(const std::wstring& prefix) {
 
 } // namespace
 
-win::Expected<std::vector<std::wstring>, DisplayError> vdd_gdi_device_names() {
+win::Expected<std::vector<std::wstring>, DisplayError> vdd_gdi_device_names(VddScope scope) {
     using Result = win::Expected<std::vector<std::wstring>, DisplayError>;
-    const auto instances = win::device_instances(win::kVddHardwareId);
+    std::vector<std::wstring> instances;
+    for (const std::wstring& instance : win::device_instances(win::kVddHardwareId)) {
+        if (scope == VddScope::Any || win::is_osplay_device(instance)) {
+            instances.push_back(instance);
+        }
+    }
     if (instances.empty()) {
         return Result::failure(DisplayError::VddNotInstalled);
     }

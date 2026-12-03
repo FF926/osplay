@@ -323,7 +323,7 @@ begin
     Exit;
   { A running Osplay holds its files and the helper connection. }
   RunHidden(ExpandConstant('{sysnative}\taskkill.exe'), '/F /IM Osplay.exe');
-  { The service, every driver device (one per virtual monitor) and the driver settings. }
+  { The service, Osplay's driver devices (one per virtual monitor) and the driver settings. }
   RunHidden(HelperPath, '--uninstall');
   if UninstallSilent or
      (MsgBox(CustomMessage('RemoveDriverQuestion'), mbConfirmation, MB_YESNO) = IDYES) then
