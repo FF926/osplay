@@ -41,13 +41,15 @@ bool has_independent_source(const DISPLAYCONFIG_PATH_INFO& path,
            }) == 1;
 }
 
-/// GDI names of the active displays driven by the adapter with this prefix, ordered by target id.
-std::vector<std::wstring> find_gdi_device_names(const std::wstring& prefix,
-                                                std::span<const DISPLAYCONFIG_PATH_INFO> paths,
-                                                VddScope scope) {
-    std::vector<std::pair<UINT32, std::wstring>> found;
+/// Active displays driven by this adapter, ordered by connector index.
+std::vector<VddTarget> find_targets(const std::wstring& instance,
+                                    std::span<const DISPLAYCONFIG_PATH_INFO> paths,
+                                    VddScope scope) {
+    const std::wstring prefix = interface_path_prefix(instance);
+    std::vector<VddTarget> found;
     for (const DISPLAYCONFIG_PATH_INFO& path : paths) {
-        if (scope == VddScope::OsplayIndependent && !has_independent_source(path, paths)) {
+        if ((scope == VddScope::OsplayIndependent || scope == VddScope::ForeignIndependent) &&
+            !has_independent_source(path, paths)) {
             continue;
         }
         const LUID adapter_id =
@@ -64,25 +66,23 @@ std::vector<std::wstring> find_gdi_device_names(const std::wstring& prefix,
             continue;
         }
         if (auto name = source_gdi_name(path)) {
-            found.emplace_back(path.targetInfo.id, std::move(*name));
+            found.push_back({.instance = instance,
+                             .target_id = path.targetInfo.id,
+                             .gdi_name = std::move(*name)});
         }
     }
-    std::ranges::sort(found, {}, &std::pair<UINT32, std::wstring>::first);
-    std::vector<std::wstring> names;
-    names.reserve(found.size());
-    for (auto& entry : found) {
-        names.push_back(std::move(entry.second));
-    }
-    return names;
+    std::ranges::sort(found, {}, &VddTarget::target_id);
+    return found;
 }
 
 } // namespace
 
-win::Expected<std::vector<std::wstring>, DisplayError> vdd_gdi_device_names(VddScope scope) {
-    using Result = win::Expected<std::vector<std::wstring>, DisplayError>;
+win::Expected<std::vector<VddTarget>, DisplayError> vdd_targets(VddScope scope) {
+    using Result = win::Expected<std::vector<VddTarget>, DisplayError>;
     std::vector<std::wstring> instances;
     for (const std::wstring& instance : win::device_instances(win::kVddHardwareId)) {
-        if (scope == VddScope::Any || win::is_osplay_device(instance)) {
+        if (scope == VddScope::Any ||
+            win::is_osplay_device(instance) == (scope != VddScope::ForeignIndependent)) {
             instances.push_back(instance);
         }
     }
@@ -94,14 +94,28 @@ win::Expected<std::vector<std::wstring>, DisplayError> vdd_gdi_device_names(VddS
         return Result::failure(DisplayError::MonitorNotFound);
     }
     // The helper gives every monitor its own device and enables them in this order.
-    std::vector<std::wstring> names;
+    std::vector<VddTarget> targets;
     for (const std::wstring& instance : instances) {
-        auto found = find_gdi_device_names(interface_path_prefix(instance), *paths, scope);
-        names.insert(names.end(), std::make_move_iterator(found.begin()),
-                     std::make_move_iterator(found.end()));
+        auto found = find_targets(instance, *paths, scope);
+        targets.insert(targets.end(), std::make_move_iterator(found.begin()),
+                       std::make_move_iterator(found.end()));
     }
-    if (names.empty()) {
+    if (targets.empty()) {
         return Result::failure(DisplayError::MonitorNotFound);
+    }
+    return targets;
+}
+
+win::Expected<std::vector<std::wstring>, DisplayError> vdd_gdi_device_names(VddScope scope) {
+    using Result = win::Expected<std::vector<std::wstring>, DisplayError>;
+    auto targets = vdd_targets(scope);
+    if (!targets) {
+        return Result::failure(targets.error());
+    }
+    std::vector<std::wstring> names;
+    names.reserve(targets.value().size());
+    for (auto& target : targets.value()) {
+        names.push_back(std::move(target.gdi_name));
     }
     return names;
 }

@@ -47,6 +47,7 @@ VirtualDisplayHub::create_monitors(const void* owner, std::span<const VirtualMon
     used_ = static_cast<std::size_t>(
         std::ranges::count_if(slots_, [](const Slot& slot) { return slot.owner != nullptr; }));
 
+    const auto foreign = mode_applier_->foreign_modes();
     // Every device reads the same settings when it starts, so they list every mode in use.
     if (const auto configured =
             send_expecting_ok({.command = helper::Command::Configure, .monitors = modes_in_use()});
@@ -74,7 +75,7 @@ VirtualDisplayHub::create_monitors(const void* owner, std::span<const VirtualMon
     }
     // A new monitor gets a mode of Windows' choosing; the exact modes are set from the user
     // session, unless it already shows the right one.
-    auto applied = mode_applier_->apply(monitors, before.value(), log);
+    auto applied = mode_applier_->apply(monitors, before.value(), foreign, log);
     if (!applied) {
         // Monitors with the wrong size are worse than none: remove them and report why.
         static_cast<void>(release(owner));

@@ -21,6 +21,8 @@ struct ShownMode {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::uint32_t refresh_hz = 0;
+
+    bool operator==(const ShownMode&) const = default;
 };
 
 /// Whether a monitor that shows `shown` already shows what was asked of it, so that no mode need

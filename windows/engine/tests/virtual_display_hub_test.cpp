@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -13,6 +14,7 @@ namespace {
 using osplay::engine::DisplayError;
 using osplay::engine::DisplayLog;
 using osplay::engine::DisplayModeApplier;
+using osplay::engine::ForeignDisplayMode;
 using osplay::engine::HelperChannel;
 using osplay::engine::HubVirtualDisplays;
 using osplay::engine::VirtualDisplayHub;
@@ -25,6 +27,7 @@ class FakeChannel final : public HelperChannel {
 public:
     std::vector<helper::Request> requests;
     std::deque<win::Expected<helper::Bytes, DisplayError>> replies;
+    std::function<void(helper::Command)> on_request;
 
     win::Expected<helper::Bytes, DisplayError>
     transact(std::span<const std::uint8_t> request) override {
@@ -32,6 +35,9 @@ public:
         EXPECT_TRUE(decoded.has_value());
         if (decoded) {
             requests.push_back(decoded.value());
+            if (on_request) {
+                on_request(decoded.value().command);
+            }
         }
         if (replies.empty()) {
             return helper::encode(helper::Response{.result = helper::ResultCode::Ok, .status = {}});
@@ -62,17 +68,22 @@ public:
     std::vector<VirtualMonitorConfig> applied;
     std::vector<DisplayLog> logs; // the log each apply was given
     std::optional<DisplayError> error;
+    std::vector<ForeignDisplayMode> foreign;
+    std::vector<ForeignDisplayMode> foreign_seen;
 
     win::Expected<std::vector<std::wstring>, DisplayError> current_monitors() override {
         return monitors;
     }
 
+    std::vector<ForeignDisplayMode> foreign_modes() override { return foreign; }
+
     win::Expected<std::vector<std::wstring>, DisplayError>
     apply(std::span<const VirtualMonitorConfig> configs, std::span<const std::wstring> existing,
-          const DisplayLog& log) override {
+          std::span<const ForeignDisplayMode> saved, const DisplayLog& log) override {
         existing_seen.emplace_back(existing.begin(), existing.end());
         applied.assign(configs.begin(), configs.end());
         logs.push_back(log);
+        foreign_seen.assign(saved.begin(), saved.end());
         if (error) {
             return win::Expected<std::vector<std::wstring>, DisplayError>::failure(*error);
         }
@@ -102,6 +113,26 @@ struct Fixture {
 
 VirtualMonitorConfig config(std::uint32_t width = 2560) {
     return {.width = width, .height = 1440, .refresh_millihertz = 60'000, .gpu_name = ""};
+}
+
+TEST(VirtualDisplayHub, KeepsForeignModesFromBeforeEnablingTheOsplayDevice) {
+    Fixture f;
+    f.applier->foreign = {{.instance = L"ROOT\\DISPLAY\\0002",
+                           .target_id = 256,
+                           .mode = {.width = 2560, .height = 1600, .refresh_hz = 120}}};
+    const auto before = f.applier->foreign.front();
+    f.channel->on_request = [&](const helper::Command command) {
+        if (command == helper::Command::Enable) {
+            f.applier->foreign.front().mode = {.width = 3456, .height = 2234, .refresh_hz = 120};
+        }
+    };
+
+    const std::vector modes{config(3456)};
+    ASSERT_TRUE(f.hub->create_monitors(&f, modes, {}));
+    ASSERT_EQ(f.applier->foreign_seen.size(), 1U);
+    EXPECT_EQ(f.applier->foreign_seen.front().instance, before.instance);
+    EXPECT_EQ(f.applier->foreign_seen.front().target_id, before.target_id);
+    EXPECT_EQ(f.applier->foreign_seen.front().mode, before.mode);
 }
 
 TEST(VirtualDisplayHub, CreateConfiguresThenEnablesItsDevicesOneByOne) {

@@ -20,12 +20,12 @@ namespace {
 
 using Result = win::Expected<std::vector<std::wstring>, DisplayError>;
 
-DEVMODEW mode_for(const VirtualMonitorConfig& config) {
+DEVMODEW mode_for(const ShownMode& wanted) {
     DEVMODEW mode{};
     mode.dmSize = sizeof(mode);
-    mode.dmPelsWidth = config.width;
-    mode.dmPelsHeight = config.height;
-    mode.dmDisplayFrequency = wanted_refresh_hz(config);
+    mode.dmPelsWidth = wanted.width;
+    mode.dmPelsHeight = wanted.height;
+    mode.dmDisplayFrequency = wanted.refresh_hz;
     mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
     return mode;
 }
@@ -63,6 +63,40 @@ void say(const DisplayLog& log, const osplay_log_level level, const std::string&
     }
 }
 
+void restore_foreign_modes(std::span<const ForeignDisplayMode> saved, const DisplayLog& log) {
+    if (saved.empty()) {
+        return;
+    }
+    const auto targets = vdd_targets(VddScope::ForeignIndependent);
+    if (!targets) {
+        return;
+    }
+    for (const auto& target : targets.value()) {
+        const auto old = std::ranges::find_if(saved, [&](const ForeignDisplayMode& entry) {
+            return entry.instance == target.instance && entry.target_id == target.target_id;
+        });
+        const auto current = shown_mode(target.gdi_name);
+        if (old == saved.end() || !current || *current == old->mode) {
+            continue;
+        }
+
+        // Windows can load an old mode for this target when a second MttVDD device starts.
+        // Apply the prior mode to this independent source only, without saving it to the registry.
+        DEVMODEW mode = mode_for(old->mode);
+        const LONG result =
+            ChangeDisplaySettingsExW(target.gdi_name.c_str(), &mode, nullptr, 0, nullptr);
+        if (result == DISP_CHANGE_SUCCESSFUL && shown_mode(target.gdi_name) == old->mode) {
+            say(log, OSPLAY_LOG_INFO,
+                std::format("Restored existing virtual monitor {} from {} to {}.",
+                            narrow(target.gdi_name), describe(*current), describe(old->mode)));
+        } else {
+            say(log, OSPLAY_LOG_WARNING,
+                std::format("Existing virtual monitor {} did not return to {} ({}).",
+                            narrow(target.gdi_name), describe(old->mode), result));
+        }
+    }
+}
+
 /// Changes only newly added monitors that need a mode, using a transient update to each source.
 Result ensure_modes(const std::vector<std::wstring>& names,
                     std::span<const VirtualMonitorConfig> configs, const DisplayLog& log) {
@@ -75,7 +109,9 @@ Result ensure_modes(const std::vector<std::wstring>& names,
         }
 
         // A desktop-wide apply also reloads the stored modes of displays such as EzDisplay's.
-        DEVMODEW mode = mode_for(config);
+        DEVMODEW mode = mode_for({.width = config.width,
+                                  .height = config.height,
+                                  .refresh_hz = wanted_refresh_hz(config)});
         const LONG applied = ChangeDisplaySettingsExW(name.c_str(), &mode, nullptr, 0, nullptr);
         const auto current = shown_mode(name);
         // GDI can report a different whole-Hz value for an accepted fractional rate. If the
@@ -114,12 +150,29 @@ Result GdiDisplayModeApplier::current_monitors() {
     return names;
 }
 
+std::vector<ForeignDisplayMode> GdiDisplayModeApplier::foreign_modes() {
+    std::vector<ForeignDisplayMode> modes;
+    const auto targets = vdd_targets(VddScope::ForeignIndependent);
+    if (targets) {
+        for (const auto& target : targets.value()) {
+            if (const auto mode = shown_mode(target.gdi_name)) {
+                modes.push_back(
+                    {.instance = target.instance, .target_id = target.target_id, .mode = *mode});
+            }
+        }
+    }
+    return modes;
+}
+
 Result GdiDisplayModeApplier::apply(std::span<const VirtualMonitorConfig> configs,
-                                    std::span<const std::wstring> existing, const DisplayLog& log) {
+                                    std::span<const std::wstring> existing,
+                                    std::span<const ForeignDisplayMode> foreign,
+                                    const DisplayLog& log) {
     // Enabling the devices returns before Windows has added the monitors to the desktop, and they
     // arrive one by one. Each attempt finds the new independent sources again and checks their
     // current modes. The driver often starts a monitor in its requested mode already.
     const auto attempt = [&]() -> Result {
+        restore_foreign_modes(foreign, log);
         auto names = vdd_gdi_device_names(VddScope::OsplayIndependent);
         if (!names) {
             return Result::failure(names.error());
@@ -131,7 +184,9 @@ Result GdiDisplayModeApplier::apply(std::span<const VirtualMonitorConfig> config
             return Result::failure(DisplayError::MonitorNotFound);
         }
         names.value().resize(configs.size());
-        return ensure_modes(names.value(), configs, log);
+        auto result = ensure_modes(names.value(), configs, log);
+        restore_foreign_modes(foreign, log);
+        return result;
     };
     return settle_monitor_setup(attempt,
                                 std::chrono::milliseconds{kMonitorSetupTimeoutMilliseconds},
