@@ -5,8 +5,11 @@
 
 namespace osplay::engine {
 
-/// How long the engine waits for a newly enabled virtual monitor to join the desktop.
-inline constexpr std::uint32_t kMonitorArrivalTimeoutMilliseconds = 5000;
+/// How long the engine keeps getting a newly enabled virtual monitor ready: waiting for it to
+/// join the desktop, and setting its mode, which Windows refuses for a moment after it has
+/// arrived. (fork) This was 5 s for the arrival alone, and the mode was set once: a monitor that
+/// took longer was rolled back while Windows was still settling it in.
+inline constexpr std::uint32_t kMonitorSetupTimeoutMilliseconds = 15'000;
 inline constexpr std::uint32_t kMonitorArrivalPollMilliseconds = 100;
 /// Topology can change between sizing and querying the display configuration.
 inline constexpr int kDisplayConfigQueryAttempts = 3;

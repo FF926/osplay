@@ -38,7 +38,8 @@ public:
     [[nodiscard]] virtual win::Expected<std::vector<std::wstring>, DisplayError>
     current_monitors() = 0;
     /// Waits for configs.size() monitors that are not in `existing`, sets their modes in order
-    /// and returns their names in that order.
+    /// and returns their names in that order. A monitor that has not arrived yet, or whose mode is
+    /// refused while it is new, is tried again (monitor_setup.hpp).
     [[nodiscard]] virtual win::Expected<std::vector<std::wstring>, DisplayError>
     apply(std::span<const VirtualMonitorConfig> configs,
           std::span<const std::wstring> existing) = 0;

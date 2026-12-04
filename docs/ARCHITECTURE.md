@@ -381,9 +381,11 @@ of each monitor that was not on the desktop before. Windows gives a new monitor 
 requested one, and display settings belong to the user's session, which a session-0 service cannot
 change. `GdiDisplayModeApplier` therefore finds the monitors — the active CCD paths whose adapter
 interface path starts with a driver device's instance ID (`ROOT\DISPLAY\0000` →
-`\\?\ROOT#DISPLAY#0000#`) — waits up to 5 s for the new ones to join the desktop, stores each mode
-with `ChangeDisplaySettingsExW` (`CDS_NORESET`), applies them together and reads every one back. If
-that fails, the new monitors are removed again. The host then captures each monitor by its GDI name
+`\\?\ROOT#DISPLAY#0000#`) — and, for up to 15 s, tries again every 100 ms until the new ones have
+joined the desktop and taken their modes: each mode is stored with `ChangeDisplaySettingsExW`
+(`CDS_NORESET`), the modes are applied together and every one is read back. Windows refuses a
+change to a monitor it is still settling in, so one refusal is not the end. If it never succeeds,
+the new monitors are removed again. The host then captures each monitor by its GDI name
 with its own Desktop Duplication and encoder pipeline (one stream per viewer monitor); when the
 viewer stops one stream, that session's other monitors are made again. A viewer that arrives when
 no device is free is turned away as busy (`osplay_session_refuse_busy`) before it pairs.

@@ -1,13 +1,16 @@
 #include "gdi_display_mode_applier.hpp"
 
 #include "../engine_tunables.hpp"
+#include "monitor_setup.hpp"
 #include "vdd_monitor.hpp"
 
 #include <windows.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -26,6 +29,33 @@ DEVMODEW mode_for(const VirtualMonitorConfig& config) {
     return mode;
 }
 
+/// Sets every monitor's mode, stored first and applied together so Windows rearranges the desktop
+/// once, then reads each one back to confirm it. ModeChangeFailed at the first that does not take.
+Result set_modes(const std::vector<std::wstring>& names,
+                 std::span<const VirtualMonitorConfig> configs) {
+    for (std::size_t i = 0; i < configs.size(); ++i) {
+        DEVMODEW mode = mode_for(configs[i]);
+        if (ChangeDisplaySettingsExW(names[i].c_str(), &mode, nullptr,
+                                     CDS_UPDATEREGISTRY | CDS_NORESET,
+                                     nullptr) != DISP_CHANGE_SUCCESSFUL) {
+            return Result::failure(DisplayError::ModeChangeFailed);
+        }
+    }
+    if (ChangeDisplaySettingsExW(nullptr, nullptr, nullptr, 0, nullptr) != DISP_CHANGE_SUCCESSFUL) {
+        return Result::failure(DisplayError::ModeChangeFailed);
+    }
+
+    for (std::size_t i = 0; i < configs.size(); ++i) {
+        DEVMODEW current{};
+        current.dmSize = sizeof(current);
+        if (!EnumDisplaySettingsExW(names[i].c_str(), ENUM_CURRENT_SETTINGS, &current, 0) ||
+            current.dmPelsWidth != configs[i].width || current.dmPelsHeight != configs[i].height) {
+            return Result::failure(DisplayError::ModeChangeFailed);
+        }
+    }
+    return names;
+}
+
 } // namespace
 
 Result GdiDisplayModeApplier::current_monitors() {
@@ -41,52 +71,27 @@ Result GdiDisplayModeApplier::current_monitors() {
 Result GdiDisplayModeApplier::apply(std::span<const VirtualMonitorConfig> configs,
                                     std::span<const std::wstring> existing) {
     // Enabling the devices returns before Windows has added the monitors to the desktop, and they
-    // arrive one by one; the new ones are those that were not there before.
-    const auto arrived = [&]() -> Result {
+    // arrive one by one; the new ones are those that were not there before. A monitor that has
+    // just arrived cannot take its mode yet, so every try looks the names up anew. (fork) This
+    // used to be tried once: a refusal then rolled the monitor back while Windows was still
+    // settling it in, which Windows refuses, and the helper stalled for a minute.
+    const auto attempt = [&]() -> Result {
         auto names = current_monitors();
-        if (names) {
-            std::erase_if(names.value(), [&](const std::wstring& name) {
-                return std::ranges::find(existing, name) != existing.end();
-            });
+        if (!names) {
+            return Result::failure(names.error());
         }
-        return names;
+        std::erase_if(names.value(), [&](const std::wstring& name) {
+            return std::ranges::find(existing, name) != existing.end();
+        });
+        if (names.value().size() < configs.size()) {
+            return Result::failure(DisplayError::MonitorNotFound);
+        }
+        names.value().resize(configs.size());
+        return set_modes(names.value(), configs);
     };
-    const ULONGLONG deadline = GetTickCount64() + kMonitorArrivalTimeoutMilliseconds;
-    auto names = arrived();
-    while (names && names.value().size() < configs.size() && GetTickCount64() < deadline) {
-        Sleep(kMonitorArrivalPollMilliseconds);
-        names = arrived();
-    }
-    if (!names) {
-        return Result::failure(names.error());
-    }
-    if (names.value().size() < configs.size()) {
-        return Result::failure(DisplayError::MonitorNotFound);
-    }
-    names.value().resize(configs.size());
-
-    // Every mode is stored first and applied together, so Windows rearranges the desktop once.
-    for (std::size_t i = 0; i < configs.size(); ++i) {
-        DEVMODEW mode = mode_for(configs[i]);
-        if (ChangeDisplaySettingsExW(names.value()[i].c_str(), &mode, nullptr,
-                                     CDS_UPDATEREGISTRY | CDS_NORESET,
-                                     nullptr) != DISP_CHANGE_SUCCESSFUL) {
-            return Result::failure(DisplayError::ModeChangeFailed);
-        }
-    }
-    if (ChangeDisplaySettingsExW(nullptr, nullptr, nullptr, 0, nullptr) != DISP_CHANGE_SUCCESSFUL) {
-        return Result::failure(DisplayError::ModeChangeFailed);
-    }
-
-    for (std::size_t i = 0; i < configs.size(); ++i) {
-        DEVMODEW current{};
-        current.dmSize = sizeof(current);
-        if (!EnumDisplaySettingsExW(names.value()[i].c_str(), ENUM_CURRENT_SETTINGS, &current, 0) ||
-            current.dmPelsWidth != configs[i].width || current.dmPelsHeight != configs[i].height) {
-            return Result::failure(DisplayError::ModeChangeFailed);
-        }
-    }
-    return names;
+    return settle_monitor_setup(attempt,
+                                std::chrono::milliseconds{kMonitorSetupTimeoutMilliseconds},
+                                std::chrono::milliseconds{kMonitorArrivalPollMilliseconds});
 }
 
 } // namespace osplay::engine
