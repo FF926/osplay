@@ -11,6 +11,7 @@
 namespace {
 
 using osplay::engine::DisplayError;
+using osplay::engine::DisplayLog;
 using osplay::engine::DisplayModeApplier;
 using osplay::engine::HelperChannel;
 using osplay::engine::HubVirtualDisplays;
@@ -59,6 +60,7 @@ public:
     std::vector<std::wstring> monitors;
     std::vector<std::vector<std::wstring>> existing_seen;
     std::vector<VirtualMonitorConfig> applied;
+    std::vector<DisplayLog> logs; // the log each apply was given
     std::optional<DisplayError> error;
 
     win::Expected<std::vector<std::wstring>, DisplayError> current_monitors() override {
@@ -66,10 +68,11 @@ public:
     }
 
     win::Expected<std::vector<std::wstring>, DisplayError>
-    apply(std::span<const VirtualMonitorConfig> configs,
-          std::span<const std::wstring> existing) override {
+    apply(std::span<const VirtualMonitorConfig> configs, std::span<const std::wstring> existing,
+          const DisplayLog& log) override {
         existing_seen.emplace_back(existing.begin(), existing.end());
         applied.assign(configs.begin(), configs.end());
+        logs.push_back(log);
         if (error) {
             return win::Expected<std::vector<std::wstring>, DisplayError>::failure(*error);
         }
@@ -221,6 +224,44 @@ TEST(VirtualDisplayHub, ModeFailureRemovesTheNewMonitorsOnly) {
     EXPECT_EQ(f.channel->requests[2].command, helper::Command::Disable);
     EXPECT_EQ(f.channel->requests[2].devices, 0b10);
     EXPECT_EQ(f.hub->free_monitors(), helper::kMaxMonitors - 1);
+}
+
+TEST(VirtualDisplayHub, TheModeSetupLogsToItsSession) {
+    Fixture f;
+    std::vector<std::string> heard;
+    const DisplayLog log = [&](const osplay_log_level level, const std::string& message) {
+        if (level == OSPLAY_LOG_WARNING) {
+            heard.push_back(message);
+        }
+    };
+    HubVirtualDisplays session(f.hub, log);
+
+    ASSERT_TRUE(session.create_monitors(std::vector{config()}).has_value());
+    ASSERT_EQ(f.applier->logs.size(), 1U);
+    ASSERT_TRUE(f.applier->logs.back());
+    f.applier->logs.back()(OSPLAY_LOG_WARNING, "Monitor DISPLAY1 shows 800x600.");
+    f.applier->logs.back()(OSPLAY_LOG_INFO, "not a warning");
+
+    EXPECT_EQ(heard, (std::vector<std::string>{"Monitor DISPLAY1 shows 800x600."}));
+}
+
+TEST(VirtualDisplayHub, ASessionsLogIsItsOwn) {
+    // The hub is shared by every session of the process; what one's setup runs into is not
+    // another's to hear.
+    Fixture f;
+    int heard = 0;
+    const DisplayLog log = [&](const osplay_log_level, const std::string&) { ++heard; };
+    HubVirtualDisplays logged(f.hub, log);
+    HubVirtualDisplays silent(f.hub);
+
+    ASSERT_TRUE(logged.create_monitors(std::vector{config()}).has_value());
+    ASSERT_TRUE(silent.create_monitors(std::vector{config()}).has_value());
+
+    ASSERT_EQ(f.applier->logs.size(), 2U);
+    ASSERT_TRUE(f.applier->logs.front());
+    EXPECT_FALSE(f.applier->logs.back());
+    f.applier->logs.front()(OSPLAY_LOG_WARNING, "heard");
+    EXPECT_EQ(heard, 1);
 }
 
 TEST(VirtualDisplayHub, EnableFailureSkipsTheModeChange) {

@@ -375,20 +375,22 @@ closes when the last session goes. The hub gives each session (`HubVirtualDispla
 devices, and a session's monitors come and go without restarting another session's.
 
 Creating a session's monitors is three steps: the helper writes the settings with every mode in use
-(Configure) and enables the session's devices (Enable with their mask); then the engine sets the mode
-of each monitor that was not on the desktop before. Windows gives a new monitor its own default mode
-(800×600 for this driver, measured on the developer PC) even when the driver offers only the
-requested one, and display settings belong to the user's session, which a session-0 service cannot
+(Configure) and enables the session's devices (Enable with their mask); then the engine makes each
+monitor that was not on the desktop before show its mode. Windows gives a new monitor a mode of its
+own choosing (800×600 for this driver, measured on the developer PC; on another PC the first
+configured one), and display settings belong to the user's session, which a session-0 service cannot
 change. `GdiDisplayModeApplier` therefore finds the monitors — the active CCD paths whose adapter
 interface path starts with a driver device's instance ID (`ROOT\DISPLAY\0000` →
-`\\?\ROOT#DISPLAY#0000#`) — and, for up to 15 s, tries again every 100 ms until the new ones have
-joined the desktop and taken their modes: each mode is stored with `ChangeDisplaySettingsExW`
-(`CDS_NORESET`), the modes are applied together and every one is read back. Windows refuses a
-change to a monitor it is still settling in, so one refusal is not the end. If it never succeeds,
-the new monitors are removed again. The host then captures each monitor by its GDI name
-with its own Desktop Duplication and encoder pipeline (one stream per viewer monitor); when the
-viewer stops one stream, that session's other monitors are made again. A viewer that arrives when
-no device is free is turned away as busy (`osplay_session_refuse_busy`) before it pairs.
+`\\?\ROOT#DISPLAY#0000#`) — reads what each shows, and, for up to 15 s, tries again every 100 ms
+until every new one has joined the desktop and shows its mode: a monitor that already does is left
+alone, any other gets its mode, which is stored with `ChangeDisplaySettingsExW` (`CDS_NORESET`),
+applied together with the others and read back. A change right after a monitor has arrived does not
+always take, so one that does not is not the end; what Windows did not take goes to the session's
+log. If it never succeeds, the new monitors are removed again. The host then captures each monitor
+by its GDI name with its own Desktop Duplication and encoder pipeline (one stream per viewer
+monitor); when the viewer stops one stream, that session's other monitors are made again. A viewer
+that arrives when no device is free is turned away as busy (`osplay_session_refuse_busy`) before it
+pairs.
 
 ## Host media pipeline on Windows
 

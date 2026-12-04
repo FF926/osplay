@@ -21,8 +21,8 @@ VirtualDisplayHub::VirtualDisplayHub(std::unique_ptr<HelperChannel> channel,
     : channel_(std::move(channel)), mode_applier_(std::move(mode_applier)) {}
 
 win::Expected<std::vector<std::wstring>, DisplayError>
-VirtualDisplayHub::create_monitors(const void* owner,
-                                   std::span<const VirtualMonitorConfig> configs) {
+VirtualDisplayHub::create_monitors(const void* owner, std::span<const VirtualMonitorConfig> configs,
+                                   const DisplayLog& log) {
     using Result = win::Expected<std::vector<std::wstring>, DisplayError>;
     const std::vector<VirtualMonitorConfig> monitors(configs.begin(), configs.end());
     if (!helper::is_valid(monitors)) {
@@ -72,9 +72,9 @@ VirtualDisplayHub::create_monitors(const void* owner,
             return Result::failure(enabled.error());
         }
     }
-    // Windows gives a new monitor its own default mode; the exact modes are set from the user
-    // session.
-    auto applied = mode_applier_->apply(monitors, before.value());
+    // A new monitor gets a mode of Windows' choosing; the exact modes are set from the user
+    // session, unless it already shows the right one.
+    auto applied = mode_applier_->apply(monitors, before.value(), log);
     if (!applied) {
         // Monitors with the wrong size are worse than none: remove them and report why.
         static_cast<void>(release(owner));
@@ -171,8 +171,8 @@ win::Status<DisplayError> VirtualDisplayHub::send_expecting_ok(const helper::Req
     return win::Status<DisplayError>::ok();
 }
 
-HubVirtualDisplays::HubVirtualDisplays(std::shared_ptr<VirtualDisplayHub> hub)
-    : hub_(std::move(hub)) {}
+HubVirtualDisplays::HubVirtualDisplays(std::shared_ptr<VirtualDisplayHub> hub, DisplayLog log)
+    : hub_(std::move(hub)), log_(std::move(log)) {}
 
 HubVirtualDisplays::~HubVirtualDisplays() {
     try {
@@ -188,7 +188,7 @@ HubVirtualDisplays::~HubVirtualDisplays() {
 
 win::Expected<std::vector<std::wstring>, DisplayError>
 HubVirtualDisplays::create_monitors(std::span<const VirtualMonitorConfig> configs) {
-    auto created = hub_->create_monitors(this, configs);
+    auto created = hub_->create_monitors(this, configs, log_);
     own_ = created ? configs.size() : 0;
     return created;
 }

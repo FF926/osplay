@@ -13,7 +13,15 @@ namespace {
 using osplay::engine::DisplayError;
 using osplay::engine::MonitorSetup;
 using osplay::engine::settle_monitor_setup;
+using osplay::engine::ShownMode;
+using osplay::engine::shows_wanted_mode;
+using osplay::engine::VirtualMonitorConfig;
+using osplay::engine::wanted_refresh_hz;
 using namespace std::chrono_literals;
+
+// const, not constexpr: MSVC rejects a constant MonitorConfig, whose gpu_name is a std::string.
+const VirtualMonitorConfig kMac{
+    .width = 3456, .height = 2234, .refresh_millihertz = 120'000, .gpu_name = ""};
 
 constexpr std::chrono::milliseconds kPatience{200};
 constexpr std::chrono::milliseconds kSoon{5};
@@ -63,8 +71,8 @@ TEST(MonitorSetup, LooksAgainWhileTheMonitorHasNotArrived) {
     EXPECT_EQ(attempts.calls, 4);
 }
 
-TEST(MonitorSetup, SetsTheModeAgainWhileWindowsRefusesIt) {
-    // Windows takes a moment to settle a monitor in, and refuses its mode until then.
+TEST(MonitorSetup, SetsTheModeAgainWhileTheChangeDoesNotTake) {
+    // A mode change right after a monitor has arrived does not always take.
     Attempts attempts(repeat(DisplayError::ModeChangeFailed, 2));
 
     const MonitorSetup names =
@@ -97,6 +105,28 @@ TEST(MonitorSetup, ReturnsAtOnceWhatWaitingCannotFix) {
     EXPECT_FALSE(names.has_value());
     EXPECT_EQ(names.error(), DisplayError::VddNotInstalled);
     EXPECT_EQ(attempts.calls, 1);
+}
+
+TEST(ShownMode, NeedsNoSetWhenItIsWhatWasAsked) {
+    EXPECT_TRUE(shows_wanted_mode({.width = 3456, .height = 2234, .refresh_hz = 120}, kMac));
+}
+
+TEST(ShownMode, NeedsASetAtAnotherSizeOrRate) {
+    // Windows gives a new monitor a mode of its own choosing first.
+    EXPECT_FALSE(shows_wanted_mode({.width = 800, .height = 600, .refresh_hz = 120}, kMac));
+    EXPECT_FALSE(shows_wanted_mode({.width = 3456, .height = 2234, .refresh_hz = 60}, kMac));
+}
+
+TEST(ShownMode, NeedsASetWhileNoModeCanBeRead) {
+    EXPECT_FALSE(shows_wanted_mode(ShownMode{}, kMac));
+}
+
+TEST(ShownMode, RoundsTheAskedRateToWholeHertz) {
+    const VirtualMonitorConfig ntsc{
+        .width = 3456, .height = 2234, .refresh_millihertz = 119'880, .gpu_name = ""};
+
+    EXPECT_EQ(wanted_refresh_hz(ntsc), 120U);
+    EXPECT_TRUE(shows_wanted_mode({.width = 3456, .height = 2234, .refresh_hz = 120}, ntsc));
 }
 
 } // namespace
