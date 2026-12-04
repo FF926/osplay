@@ -42,17 +42,6 @@ DEVMODEW mode_for(const VirtualMonitorConfig& config) {
                      .refresh_hz = current.dmDisplayFrequency};
 }
 
-/// Whether every monitor already shows its configured mode. A mode GDI cannot read does not count.
-[[nodiscard]] bool all_show_wanted_modes(const std::vector<std::wstring>& names,
-                                         std::span<const VirtualMonitorConfig> configs) {
-    for (std::size_t i = 0; i < configs.size(); ++i) {
-        if (!shows_wanted_mode(shown_mode(names[i]).value_or(ShownMode{}), configs[i])) {
-            return false;
-        }
-    }
-    return true;
-}
-
 std::string describe(const ShownMode& mode) {
     return std::format("{}x{}@{}", mode.width, mode.height, mode.refresh_hz);
 }
@@ -74,39 +63,41 @@ void say(const DisplayLog& log, const osplay_log_level level, const std::string&
     }
 }
 
-/// Sets every monitor's mode, stored first and applied together so Windows rearranges the desktop
-/// once, then reads each one back to confirm it. ModeChangeFailed at the first that does not take;
-/// `log` hears which call Windows did not take, and how it answered.
-Result set_modes(const std::vector<std::wstring>& names,
-                 std::span<const VirtualMonitorConfig> configs, const DisplayLog& log) {
+/// Changes only newly added monitors that need a mode, using a transient update to each source.
+Result ensure_modes(const std::vector<std::wstring>& names,
+                    std::span<const VirtualMonitorConfig> configs, const DisplayLog& log) {
     for (std::size_t i = 0; i < configs.size(); ++i) {
-        DEVMODEW mode = mode_for(configs[i]);
-        const LONG stored = ChangeDisplaySettingsExW(names[i].c_str(), &mode, nullptr,
-                                                     CDS_UPDATEREGISTRY | CDS_NORESET, nullptr);
-        if (stored != DISP_CHANGE_SUCCESSFUL) {
-            say(log, OSPLAY_LOG_WARNING,
-                std::format("Monitor {}: Windows did not store its mode {} ({}).", narrow(names[i]),
-                            describe(configs[i]), stored));
-            return Result::failure(DisplayError::ModeChangeFailed);
+        const std::wstring& name = names[i];
+        const VirtualMonitorConfig& config = configs[i];
+        const auto before = shown_mode(name);
+        if (before && shows_wanted_mode(*before, config)) {
+            continue;
         }
-    }
-    const LONG applied = ChangeDisplaySettingsExW(nullptr, nullptr, nullptr, 0, nullptr);
-    if (applied != DISP_CHANGE_SUCCESSFUL) {
+
+        // A desktop-wide apply also reloads the stored modes of displays such as EzDisplay's.
+        DEVMODEW mode = mode_for(config);
+        const LONG applied = ChangeDisplaySettingsExW(name.c_str(), &mode, nullptr, 0, nullptr);
+        const auto current = shown_mode(name);
+        // GDI can report a different whole-Hz value for an accepted fractional rate. If the
+        // call failed, allow Windows to settle into the requested mode on its own.
+        if (current && (shows_wanted_mode(*current, config) ||
+                        (applied == DISP_CHANGE_SUCCESSFUL && current->width == config.width &&
+                         current->height == config.height))) {
+            continue;
+        }
+        if (applied != DISP_CHANGE_SUCCESSFUL) {
+            say(log, OSPLAY_LOG_WARNING,
+                std::format("Monitor {}: Windows did not apply the temporary mode {} ({}).",
+                            narrow(name), describe(config), applied));
+        }
         say(log, OSPLAY_LOG_WARNING,
-            std::format("Windows did not apply the desktop's modes ({}).", applied));
+            std::format("Monitor {} shows {} after the change, requested {}.", narrow(name),
+                        current ? describe(*current) : std::string("no mode"), describe(config)));
         return Result::failure(DisplayError::ModeChangeFailed);
     }
-
     for (std::size_t i = 0; i < configs.size(); ++i) {
-        const std::optional<ShownMode> current = shown_mode(names[i]);
-        if (!current || current->width != configs[i].width ||
-            current->height != configs[i].height) {
-            say(log, OSPLAY_LOG_WARNING,
-                std::format("Monitor {} shows {} after the change, not {}.", narrow(names[i]),
-                            current ? describe(*current) : std::string("no mode"),
-                            describe(configs[i])));
-            return Result::failure(DisplayError::ModeChangeFailed);
-        }
+        say(log, OSPLAY_LOG_INFO,
+            std::format("Monitor {} ready for mode {}.", narrow(names[i]), describe(configs[i])));
     }
     return names;
 }
@@ -126,14 +117,10 @@ Result GdiDisplayModeApplier::current_monitors() {
 Result GdiDisplayModeApplier::apply(std::span<const VirtualMonitorConfig> configs,
                                     std::span<const std::wstring> existing, const DisplayLog& log) {
     // Enabling the devices returns before Windows has added the monitors to the desktop, and they
-    // arrive one by one; the new ones are those that were not there before. Every try looks the
-    // names up anew and reads the modes first. A monitor is only set when it does not show its
-    // mode yet: the driver starts one in the first configured mode, so there is usually nothing to
-    // set, and a change right after the arrival did not always take, which rolled the session
-    // back over a monitor that showed the right mode all along. Each set also ends by applying
-    // the stored modes of the whole desktop, other programs' displays included.
+    // arrive one by one. Each attempt finds the new independent sources again and checks their
+    // current modes. The driver often starts a monitor in its requested mode already.
     const auto attempt = [&]() -> Result {
-        auto names = current_monitors();
+        auto names = vdd_gdi_device_names(VddScope::OsplayIndependent);
         if (!names) {
             return Result::failure(names.error());
         }
@@ -144,15 +131,7 @@ Result GdiDisplayModeApplier::apply(std::span<const VirtualMonitorConfig> config
             return Result::failure(DisplayError::MonitorNotFound);
         }
         names.value().resize(configs.size());
-        if (all_show_wanted_modes(names.value(), configs)) {
-            for (std::size_t i = 0; i < configs.size(); ++i) {
-                say(log, OSPLAY_LOG_INFO,
-                    std::format("Monitor {} shows its mode {}; nothing to set.",
-                                narrow(names.value()[i]), describe(configs[i])));
-            }
-            return names;
-        }
-        return set_modes(names.value(), configs, log);
+        return ensure_modes(names.value(), configs, log);
     };
     return settle_monitor_setup(attempt,
                                 std::chrono::milliseconds{kMonitorSetupTimeoutMilliseconds},

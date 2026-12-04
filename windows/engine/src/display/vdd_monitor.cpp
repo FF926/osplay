@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <cwchar>
 #include <iterator>
-#include <optional>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -27,19 +27,35 @@ std::wstring interface_path_prefix(const std::wstring& instance) {
     return prefix;
 }
 
-/// GDI names (\\.\DISPLAYn) of the active displays driven by the adapter with this interface
-/// prefix, ordered by target id.
-std::vector<std::wstring> find_gdi_device_names(const std::wstring& prefix) {
-    const auto paths = active_display_paths();
-    if (!paths) {
-        return {};
-    }
+bool same_adapter(const LUID& left, const LUID& right) {
+    return left.HighPart == right.HighPart && left.LowPart == right.LowPart;
+}
+
+/// A cloned target shares a source mode with another path on the desktop.
+bool has_independent_source(const DISPLAYCONFIG_PATH_INFO& path,
+                            std::span<const DISPLAYCONFIG_PATH_INFO> active_paths) {
+    return same_adapter(path.sourceInfo.adapterId, path.targetInfo.adapterId) &&
+           std::ranges::count_if(active_paths, [&](const DISPLAYCONFIG_PATH_INFO& other) {
+               return same_adapter(path.sourceInfo.adapterId, other.sourceInfo.adapterId) &&
+                      path.sourceInfo.id == other.sourceInfo.id;
+           }) == 1;
+}
+
+/// GDI names of the active displays driven by the adapter with this prefix, ordered by target id.
+std::vector<std::wstring> find_gdi_device_names(const std::wstring& prefix,
+                                                std::span<const DISPLAYCONFIG_PATH_INFO> paths,
+                                                VddScope scope) {
     std::vector<std::pair<UINT32, std::wstring>> found;
-    for (const DISPLAYCONFIG_PATH_INFO& path : *paths) {
+    for (const DISPLAYCONFIG_PATH_INFO& path : paths) {
+        if (scope == VddScope::OsplayIndependent && !has_independent_source(path, paths)) {
+            continue;
+        }
+        const LUID adapter_id =
+            scope == VddScope::Any ? path.sourceInfo.adapterId : path.targetInfo.adapterId;
         DISPLAYCONFIG_ADAPTER_NAME adapter{
             .header = {.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
                        .size = static_cast<UINT32>(sizeof(DISPLAYCONFIG_ADAPTER_NAME)),
-                       .adapterId = path.sourceInfo.adapterId,
+                       .adapterId = adapter_id,
                        .id = 0},
             .adapterDevicePath = {},
         };
@@ -73,10 +89,14 @@ win::Expected<std::vector<std::wstring>, DisplayError> vdd_gdi_device_names(VddS
     if (instances.empty()) {
         return Result::failure(DisplayError::VddNotInstalled);
     }
+    const auto paths = active_display_paths();
+    if (!paths) {
+        return Result::failure(DisplayError::MonitorNotFound);
+    }
     // The helper gives every monitor its own device and enables them in this order.
     std::vector<std::wstring> names;
     for (const std::wstring& instance : instances) {
-        auto found = find_gdi_device_names(interface_path_prefix(instance));
+        auto found = find_gdi_device_names(interface_path_prefix(instance), *paths, scope);
         names.insert(names.end(), std::make_move_iterator(found.begin()),
                      std::make_move_iterator(found.end()));
     }

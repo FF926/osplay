@@ -2,16 +2,19 @@
 
 #include "virtual_display_provider.hpp"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace osplay::engine {
 
 /// Which of the driver's devices to look at.
-enum class VddScope {
+enum class VddScope : std::uint8_t {
     /// The devices Osplay created. Another program's devices with the same driver may show a
     /// monitor of their own, which is never Osplay's to use.
     Osplay,
+    /// Osplay's active targets with an independent source that can be changed safely.
+    OsplayIndependent,
     /// Every program's devices: the viewer offers none of their displays.
     Any,
 };
