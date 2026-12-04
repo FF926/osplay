@@ -295,12 +295,12 @@ Consequences for Osplay:
   session is **disable the devices**, which removes the monitors. Both need administrator rights,
   hence the helper service.
 - Osplay never uses the driver's pipe: it cannot change modes, and it is open to every user.
-- Osplay owns `vdd_settings.xml` and rewrites it before every session: one monitor per viewer
-  monitor (up to four), every distinct mode they need (the first monitor's first, which is the mode
-  every monitor starts in), `count` 1, no global refresh rates, hardware cursor on (the pointer
-  stays out of captured frames and is sent separately). Each device's monitor offers every listed
-  mode; the engine finds the monitors device by device in instance ID order and sets each one's own
-  mode.
+- Osplay rewrites its modes in the shared `vdd_settings.xml` before each session. It keeps modes
+  from other programs in their existing order at the start of the list, including modes also
+  requested by Osplay, and preserves global refresh rates. When the file has only Osplay modes,
+  the first viewer monitor's mode is preferred. Each device drives one monitor and offers all
+  listed modes. The engine sets the requested mode on each Osplay monitor separately. Hardware
+  cursor support keeps the pointer out of the captured frames so it can be sent separately.
 - Osplay takes over the driver: other software using the same VDD installation will see its
   monitors disabled outside Osplay sessions.
 

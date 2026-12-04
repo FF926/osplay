@@ -127,21 +127,22 @@ TEST(VddSettings, KeepsAnotherProgramsModesAndGlobalRates) {
     EXPECT_NE(xml.find("<width>2560</width>\n            <height>1600</height>"), std::string::npos)
         << "the other program's mode";
     EXPECT_EQ(count_of(xml, "<g_refresh_rate>"), 2U);
-    EXPECT_LT(xml.find("<height>2234</height>"), xml.find("<height>600</height>"))
-        << "Osplay's mode stays the preferred one";
+    EXPECT_LT(xml.find("<height>600</height>"), xml.find("<height>1600</height>"));
+    EXPECT_LT(xml.find("<height>1600</height>"), xml.find("<height>2234</height>"))
+        << "the other program's preferred mode stays first";
 }
 
 TEST(VddSettings, ItsOwnModesLieBetweenTheTwoMarks) {
     const std::string xml = render_vdd_settings({kMac}, std::string(kOtherProgramsFile));
 
-    const auto own = xml.find(std::string(kOwnModesBegin));
-    const auto others = xml.find(std::string(kOwnModesEnd));
-    ASSERT_NE(own, std::string::npos);
-    ASSERT_NE(others, std::string::npos);
-    EXPECT_LT(own, others);
-    EXPECT_LT(xml.find("<height>2234</height>"), others);
-    EXPECT_GT(xml.find("<height>600</height>"), others);
-    EXPECT_GT(xml.find("<height>1600</height>"), others);
+    const auto begin = xml.find(kOwnModesBegin);
+    const auto end = xml.find(kOwnModesEnd);
+    ASSERT_NE(begin, std::string::npos);
+    ASSERT_NE(end, std::string::npos);
+    EXPECT_LT(begin, xml.find("<height>2234</height>"));
+    EXPECT_LT(xml.find("<height>2234</height>"), end);
+    EXPECT_LT(xml.find("<height>600</height>"), begin);
+    EXPECT_LT(xml.find("<height>1600</height>"), begin);
 }
 
 TEST(VddSettings, TheNextSessionReplacesOnlyOsplayModes) {
@@ -161,8 +162,8 @@ TEST(VddSettings, TheNextSessionReplacesOnlyOsplayModes) {
     EXPECT_EQ(count_of(second, "<g_refresh_rate>"), 2U);
 }
 
-TEST(VddSettings, AModeAnotherProgramAddsToOsplayFileOutlivesTheNextSession) {
-    // It appends its tablet's mode when its own session starts, as the file lies between Osplay's.
+TEST(VddSettings, ForeignModesAfterOsplayBlockBecomePreferredOnTheNextSession) {
+    // Older Osplay builds wrote their own modes first. EzDisplay also appends tablet modes.
     const std::string first = render_vdd_settings({kMac});
     const std::string added = "<resolution><width>2560</width><height>1600</height>"
                               "<refresh_rate>120</refresh_rate></resolution>\n    ";
@@ -173,8 +174,8 @@ TEST(VddSettings, AModeAnotherProgramAddsToOsplayFileOutlivesTheNextSession) {
     const std::string next = render_vdd_settings({kMac}, shared);
 
     EXPECT_EQ(count_of(next, "<resolution>"), 2U);
-    EXPECT_NE(next.find("<height>1600</height>"), std::string::npos);
-    EXPECT_NE(next.find("<height>2234</height>"), std::string::npos);
+    EXPECT_LT(next.find("<height>1600</height>"), next.find(kOwnModesBegin));
+    EXPECT_LT(next.find("<height>1600</height>"), next.find("<height>2234</height>"));
 }
 
 TEST(VddSettings, KeepsTheModesOfAFileFromAnEarlierOsplay) {
@@ -251,6 +252,13 @@ TEST(VddSettings, AnotherProgramsModeIsListedOnce) {
     EXPECT_EQ(count_of(xml, "<resolution>"), 2U);
     EXPECT_EQ(count_of(xml, "<height>2234</height>"), 1U);
     EXPECT_EQ(count_of(xml, "<g_refresh_rate>"), 1U);
+
+    const MonitorConfig next_monitor{
+        .width = 1920, .height = 1080, .refresh_millihertz = 60'000, .gpu_name = ""};
+    const std::string next = render_vdd_settings({next_monitor}, xml);
+    EXPECT_EQ(count_of(next, "<height>2234</height>"), 1U)
+        << "the shared mode stays available when Osplay no longer requests it";
+    EXPECT_LT(next.find("<height>2234</height>"), next.find(kOwnModesBegin));
 }
 
 TEST(VddSettings, AFileItCannotMakeSenseOfIsReplacedWhole) {

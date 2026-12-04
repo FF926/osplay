@@ -227,28 +227,31 @@ std::string render_vdd_settings(const std::vector<helper::MonitorConfig>& monito
         xml << "        <g_refresh_rate>" << rate << "</g_refresh_rate>\n";
     }
     xml << "    </global>\n"
-        << "    <resolutions>\n"
-        << "        " << kOwnModesBegin << "\n";
+        << "    <resolutions>\n";
+    // MttVDD uses the first mode as its preferred mode on every device. Preserve the other
+    // program's mode order when it shares this file; the engine sets Osplay's mode separately.
+    for (const Mode& mode : foreign.modes) {
+        write_resolution(xml, mode);
+    }
+    xml << "        " << kOwnModesBegin << "\n";
     std::vector<Mode> own;
     for (const helper::MonitorConfig& monitor : monitors) {
         const Mode mode{.width = monitor.width,
                         .height = monitor.height,
                         .millihertz = monitor.refresh_millihertz};
+        // Keep shared modes outside Osplay's block so changing sessions cannot remove them.
+        if (std::ranges::any_of(foreign.modes,
+                                [&](const Mode& listed) { return same_mode(listed, mode); })) {
+            continue;
+        }
         if (std::ranges::any_of(own, [&](const Mode& listed) { return same_mode(listed, mode); })) {
             continue;
         }
         own.push_back(mode);
         write_resolution(xml, mode);
     }
-    xml << "        " << kOwnModesEnd << "\n";
-    // Another program's modes stay, each once; one that Osplay lists now needs no second copy.
-    for (const Mode& mode : foreign.modes) {
-        if (std::ranges::any_of(own, [&](const Mode& listed) { return same_mode(listed, mode); })) {
-            continue;
-        }
-        write_resolution(xml, mode);
-    }
-    xml << "    </resolutions>\n"
+    xml << "        " << kOwnModesEnd << "\n"
+        << "    </resolutions>\n"
         << "    <logging>\n"
         << "        <SendLogsThroughPipe>false</SendLogsThroughPipe>\n"
         << "        <logging>false</logging>\n"
