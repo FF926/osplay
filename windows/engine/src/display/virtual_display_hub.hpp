@@ -5,14 +5,16 @@
 // device per monitor (DECISIONS.md, 2026-10-25). A session's monitors come and go without
 // touching the other sessions'.
 
-#include "virtual_display_provider.hpp"
+#include "monitor_setup.hpp"
 
+#include <osplay/osplay.h>
 #include <osplay/win/helper_protocol.hpp>
 
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -20,6 +22,15 @@
 #include <vector>
 
 namespace osplay::engine {
+
+/// Where what the mode setup runs into goes, for the session's log.
+using DisplayLog = std::function<void(osplay_log_level, const std::string&)>;
+
+struct ForeignDisplayMode {
+    std::wstring instance;
+    std::uint32_t target_id;
+    ShownMode mode;
+};
 
 /// One request/response exchange with the helper service.
 class HelperChannel {
@@ -37,11 +48,15 @@ public:
     /// GDI names (\\.\DISPLAYn) of the virtual monitors on the desktop now; empty when none is.
     [[nodiscard]] virtual win::Expected<std::vector<std::wstring>, DisplayError>
     current_monitors() = 0;
-    /// Waits for configs.size() monitors that are not in `existing`, sets their modes in order
-    /// and returns their names in that order.
+    /// Modes on other applications' independent virtual displays before the topology changes.
+    [[nodiscard]] virtual std::vector<ForeignDisplayMode> foreign_modes() = 0;
+    /// Waits for configs.size() monitors that are not in `existing`, makes sure of their modes
+    /// in that order and returns their names in it. A monitor that already shows its mode is not
+    /// set again; one that has not arrived yet, or whose mode change did not take, is tried again
+    /// (monitor_setup.hpp). Restores modes Windows changes on the existing foreign targets.
     [[nodiscard]] virtual win::Expected<std::vector<std::wstring>, DisplayError>
-    apply(std::span<const VirtualMonitorConfig> configs,
-          std::span<const std::wstring> existing) = 0;
+    apply(std::span<const VirtualMonitorConfig> configs, std::span<const std::wstring> existing,
+          std::span<const ForeignDisplayMode> foreign, const DisplayLog& log) = 0;
 };
 
 class VirtualDisplayHub {
@@ -52,9 +67,10 @@ public:
                       std::unique_ptr<DisplayModeApplier> mode_applier);
 
     /// Replaces this owner's monitors with these on free driver devices; the other owners'
-    /// monitors keep running.
+    /// monitors keep running. `log` hears what their mode setup runs into.
     [[nodiscard]] win::Expected<std::vector<std::wstring>, DisplayError>
-    create_monitors(const void* owner, std::span<const VirtualMonitorConfig> configs);
+    create_monitors(const void* owner, std::span<const VirtualMonitorConfig> configs,
+                    const DisplayLog& log);
     [[nodiscard]] win::Status<DisplayError> remove_monitors(const void* owner);
     [[nodiscard]] win::Expected<VirtualMonitorStatus, DisplayError> status();
     /// Devices no owner uses; read without waiting for a create in progress.
@@ -84,7 +100,8 @@ private:
 /// One host session's monitors on the hub; they go when it does.
 class HubVirtualDisplays final : public VirtualDisplayProvider {
 public:
-    explicit HubVirtualDisplays(std::shared_ptr<VirtualDisplayHub> hub);
+    /// `log` hears what the mode setup runs into while this session's monitors are made.
+    explicit HubVirtualDisplays(std::shared_ptr<VirtualDisplayHub> hub, DisplayLog log = {});
     ~HubVirtualDisplays() override;
     HubVirtualDisplays(const HubVirtualDisplays&) = delete;
     HubVirtualDisplays& operator=(const HubVirtualDisplays&) = delete;
@@ -99,6 +116,7 @@ public:
 
 private:
     std::shared_ptr<VirtualDisplayHub> hub_;
+    DisplayLog log_;
     std::atomic<std::size_t> own_{0};
 };
 
