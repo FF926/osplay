@@ -295,12 +295,12 @@ Consequences for Osplay:
   session is **disable the devices**, which removes the monitors. Both need administrator rights,
   hence the helper service.
 - Osplay never uses the driver's pipe: it cannot change modes, and it is open to every user.
-- Osplay owns `vdd_settings.xml` and rewrites it before every session: one monitor per viewer
-  monitor (up to four), every distinct mode they need (the first monitor's first, which is the mode
-  every monitor starts in), `count` 1, no global refresh rates, hardware cursor on (the pointer
-  stays out of captured frames and is sent separately). Each device's monitor offers every listed
-  mode; the engine finds the monitors device by device in instance ID order and sets each one's own
-  mode.
+- Osplay rewrites its modes in the shared `vdd_settings.xml` before each session. It keeps modes
+  from other programs in their existing order at the start of the list, including modes also
+  requested by Osplay, and preserves global refresh rates. When the file has only Osplay modes,
+  the first viewer monitor's mode is preferred. Each device drives one monitor and offers all
+  listed modes. The engine sets the requested mode on each Osplay monitor separately. Hardware
+  cursor support keeps the pointer out of the captured frames so it can be sent separately.
 - Osplay takes over the driver: other software using the same VDD installation will see its
   monitors disabled outside Osplay sessions.
 
@@ -375,18 +375,22 @@ closes when the last session goes. The hub gives each session (`HubVirtualDispla
 devices, and a session's monitors come and go without restarting another session's.
 
 Creating a session's monitors is three steps: the helper writes the settings with every mode in use
-(Configure) and enables the session's devices (Enable with their mask); then the engine sets the mode
-of each monitor that was not on the desktop before. Windows gives a new monitor its own default mode
-(800×600 for this driver, measured on the developer PC) even when the driver offers only the
-requested one, and display settings belong to the user's session, which a session-0 service cannot
+(Configure) and enables the session's devices (Enable with their mask); then the engine makes each
+monitor that was not on the desktop before show its mode. Windows gives a new monitor a mode of its
+own choosing (800×600 for this driver, measured on the developer PC; on another PC the first
+configured one), and display settings belong to the user's session, which a session-0 service cannot
 change. `GdiDisplayModeApplier` therefore finds the monitors — the active CCD paths whose adapter
 interface path starts with a driver device's instance ID (`ROOT\DISPLAY\0000` →
-`\\?\ROOT#DISPLAY#0000#`) — waits up to 5 s for the new ones to join the desktop, stores each mode
-with `ChangeDisplaySettingsExW` (`CDS_NORESET`), applies them together and reads every one back. If
-that fails, the new monitors are removed again. The host then captures each monitor by its GDI name
-with its own Desktop Duplication and encoder pipeline (one stream per viewer monitor); when the
-viewer stops one stream, that session's other monitors are made again. A viewer that arrives when
-no device is free is turned away as busy (`osplay_session_refuse_busy`) before it pairs.
+`\\?\ROOT#DISPLAY#0000#`) — reads what each shows, and, for up to 15 s, tries again every 100 ms
+until every new monitor has its own active source and shows its mode. A source shared with a
+cloned target is skipped. A monitor that already shows its mode is left alone. Any other gets a
+temporary per-source `ChangeDisplaySettingsExW` update with readback. This keeps the desktop's
+saved settings out of the update. Refused changes are retried and logged. If setup never succeeds,
+the new monitors are removed again. The host then captures each monitor by its GDI name with its
+own Desktop Duplication and encoder pipeline (one stream per viewer
+monitor); when the viewer stops one stream, that session's other monitors are made again. A viewer
+that arrives when no device is free is turned away as busy (`osplay_session_refuse_busy`) before it
+pairs.
 
 ## Host media pipeline on Windows
 

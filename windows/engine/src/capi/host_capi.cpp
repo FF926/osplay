@@ -316,7 +316,14 @@ osplay_engine_result start_host(const osplay_engine_host_config* config,
         }
         // Revoking or removing the peer ends the session (non-blocking Bye).
         host->trust.set_end_session([self = host.get()] { self->port.close(); });
-        host->displays = std::make_unique<osplay::engine::HubVirtualDisplays>(std::move(hub));
+        // What the mode setup runs into goes to the shell's log, like the rest of the session.
+        host->displays = std::make_unique<osplay::engine::HubVirtualDisplays>(
+            std::move(hub),
+            [shell = *callbacks](const osplay_log_level level, const std::string& message) {
+                if (shell.on_log != nullptr) {
+                    shell.on_log(shell.context, level, message.c_str());
+                }
+            });
         host->orchestrator = std::make_unique<osplay::engine::HostOrchestrator>(
             host->port, *host->displays, host->pipelines, host->observer,
             make_dump(config->dump_directory_utf8),

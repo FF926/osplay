@@ -1,6 +1,7 @@
 # Platform-independent engine logic, linked into the DLL and its tests.
 add_library(osplay_engine_logic STATIC
     src/discovery/txt_mapping.cpp
+    src/display/monitor_setup.cpp
     src/display/virtual_display_hub.cpp
     src/host/host_orchestrator.cpp
     src/host/stream_dump.cpp
@@ -50,7 +51,7 @@ if(WIN32)
         PUBLIC osplay::core
         PRIVATE osplay_engine_logic osplay::win_platform osplay::warnings user32 gdi32 ole32 bcrypt d3d11 d2d1 dwrite dxgi
             mfplat mfuuid propsys winmm wmcodecdspuuid shcore
-            crypt32 dnsapi shell32 cfgmgr32 winusb)
+            advapi32 crypt32 dnsapi shell32 cfgmgr32 winusb)
     set_target_properties(osplay_engine PROPERTIES
         OUTPUT_NAME OsplayEngine
         CXX_EXTENSIONS OFF)
@@ -61,6 +62,7 @@ if(OSPLAY_CORE_BUILD_TESTS)
         tests/frame_pacer_test.cpp
         tests/h264_stream_test.cpp
         tests/virtual_display_hub_test.cpp
+        tests/monitor_setup_test.cpp
         tests/host_orchestrator_test.cpp
         tests/monitor_layout_test.cpp
         tests/peer_list_test.cpp

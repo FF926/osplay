@@ -21,15 +21,15 @@ VirtualDisplayHub::VirtualDisplayHub(std::unique_ptr<HelperChannel> channel,
     : channel_(std::move(channel)), mode_applier_(std::move(mode_applier)) {}
 
 win::Expected<std::vector<std::wstring>, DisplayError>
-VirtualDisplayHub::create_monitors(const void* owner,
-                                   std::span<const VirtualMonitorConfig> configs) {
+VirtualDisplayHub::create_monitors(const void* owner, std::span<const VirtualMonitorConfig> configs,
+                                   const DisplayLog& log) {
     using Result = win::Expected<std::vector<std::wstring>, DisplayError>;
     const std::vector<VirtualMonitorConfig> monitors(configs.begin(), configs.end());
     if (!helper::is_valid(monitors)) {
         return Result::failure(DisplayError::InvalidArgument);
     }
     const std::scoped_lock lock(mutex_);
-    if (const auto released = release(owner); !released) {
+    if (const auto released = release(owner, log); !released) {
         return Result::failure(released.error());
     }
     std::vector<std::size_t> picked;
@@ -42,11 +42,12 @@ VirtualDisplayHub::create_monitors(const void* owner,
         return Result::failure(DisplayError::NoMonitorLeft);
     }
     for (std::size_t i = 0; i < picked.size(); ++i) {
-        slots_.at(picked[i]) = Slot{.owner = owner, .config = monitors[i]};
+        slots_.at(picked[i]) = Slot{.owner = owner, .config = monitors[i], .target = std::nullopt};
     }
     used_ = static_cast<std::size_t>(
         std::ranges::count_if(slots_, [](const Slot& slot) { return slot.owner != nullptr; }));
 
+    const auto foreign = mode_applier_->foreign_modes();
     // Every device reads the same settings when it starts, so they list every mode in use.
     if (const auto configured =
             send_expecting_ok({.command = helper::Command::Configure, .monitors = modes_in_use()});
@@ -68,24 +69,34 @@ VirtualDisplayHub::create_monitors(const void* owner,
                                                     .monitors = {},
                                                     .devices = device_bit(picked_index)});
             !enabled) {
-            forget(owner);
+            static_cast<void>(release(owner, log));
+            mode_applier_->restore_modes(foreign, log);
             return Result::failure(enabled.error());
         }
     }
-    // Windows gives a new monitor its own default mode; the exact modes are set from the user
-    // session.
-    auto applied = mode_applier_->apply(monitors, before.value());
+    // A new monitor gets a mode of Windows' choosing; the exact modes are set from the user
+    // session, unless it already shows the right one.
+    auto applied = mode_applier_->apply(monitors, before.value(), foreign, log);
     if (!applied) {
         // Monitors with the wrong size are worse than none: remove them and report why.
-        static_cast<void>(release(owner));
+        static_cast<void>(release(owner, log));
+        mode_applier_->restore_modes(foreign, log);
         return Result::failure(applied.error());
     }
-    return applied;
+    std::vector<std::wstring> names;
+    names.reserve(picked.size());
+    for (std::size_t i = 0; i < picked.size(); ++i) {
+        auto& target = applied.value().at(i);
+        names.push_back(target.gdi_name);
+        slots_.at(picked[i]).target = std::move(target);
+    }
+    return names;
 }
 
-win::Status<DisplayError> VirtualDisplayHub::remove_monitors(const void* owner) {
+win::Status<DisplayError> VirtualDisplayHub::remove_monitors(const void* owner,
+                                                             const DisplayLog& log) {
     const std::scoped_lock lock(mutex_);
-    return release(owner);
+    return release(owner, log);
 }
 
 win::Expected<VirtualMonitorStatus, DisplayError> VirtualDisplayHub::status() {
@@ -105,14 +116,24 @@ std::size_t VirtualDisplayHub::free_monitors() const {
     return slots_.size() - used_.load();
 }
 
-win::Status<DisplayError> VirtualDisplayHub::release(const void* owner) {
+win::Status<DisplayError> VirtualDisplayHub::release(const void* owner, const DisplayLog& log) {
     const std::uint8_t devices = devices_of(owner);
-    forget(owner);
     if (devices == 0) {
         return win::Status<DisplayError>::ok();
     }
-    return send_expecting_ok(
+    std::vector<VddTarget> targets;
+    for (const Slot& slot : slots_) {
+        if (slot.owner == owner && slot.target) {
+            targets.push_back(*slot.target);
+        }
+    }
+    const auto retained = mode_applier_->foreign_modes();
+    mode_applier_->prepare_removal(targets, log);
+    forget(owner);
+    const auto status = send_expecting_ok(
         {.command = helper::Command::Disable, .monitors = {}, .devices = devices});
+    mode_applier_->restore_modes(retained, log);
+    return status;
 }
 
 void VirtualDisplayHub::forget(const void* owner) {
@@ -171,14 +192,14 @@ win::Status<DisplayError> VirtualDisplayHub::send_expecting_ok(const helper::Req
     return win::Status<DisplayError>::ok();
 }
 
-HubVirtualDisplays::HubVirtualDisplays(std::shared_ptr<VirtualDisplayHub> hub)
-    : hub_(std::move(hub)) {}
+HubVirtualDisplays::HubVirtualDisplays(std::shared_ptr<VirtualDisplayHub> hub, DisplayLog log)
+    : hub_(std::move(hub)), log_(std::move(log)) {}
 
 HubVirtualDisplays::~HubVirtualDisplays() {
     try {
         // A helper that cannot be reached removes the monitors itself when the last session
         // closes its connection.
-        static_cast<void>(hub_->remove_monitors(this));
+        static_cast<void>(hub_->remove_monitors(this, log_));
     } catch (...) {
         // Only allocation or locking can throw here, and a session that cannot let its monitors
         // go is unrecoverable; this makes the implicit terminate explicit.
@@ -188,14 +209,14 @@ HubVirtualDisplays::~HubVirtualDisplays() {
 
 win::Expected<std::vector<std::wstring>, DisplayError>
 HubVirtualDisplays::create_monitors(std::span<const VirtualMonitorConfig> configs) {
-    auto created = hub_->create_monitors(this, configs);
+    auto created = hub_->create_monitors(this, configs, log_);
     own_ = created ? configs.size() : 0;
     return created;
 }
 
 win::Status<DisplayError> HubVirtualDisplays::remove_monitors() {
     own_ = 0;
-    return hub_->remove_monitors(this);
+    return hub_->remove_monitors(this, log_);
 }
 
 win::Expected<VirtualMonitorStatus, DisplayError> HubVirtualDisplays::status() {
