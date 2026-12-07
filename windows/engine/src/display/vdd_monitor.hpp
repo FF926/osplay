@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+struct DISPLAYCONFIG_PATH_INFO;
+
 namespace osplay::engine {
 
 /// Which of the driver's devices to look at.
@@ -26,6 +28,9 @@ struct VddTarget {
     std::uint32_t target_id;
     std::wstring gdi_name;
 };
+
+[[nodiscard]] bool same_vdd_target(const VddTarget& left, const VddTarget& right);
+[[nodiscard]] bool matches_vdd_target(const DISPLAYCONFIG_PATH_INFO& path, const VddTarget& target);
 
 /// Device instance and connector identify the target even if its GDI source name changes.
 [[nodiscard]] win::Expected<std::vector<VddTarget>, DisplayError> vdd_targets(VddScope scope);

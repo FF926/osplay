@@ -17,6 +17,7 @@ using osplay::engine::DisplayModeApplier;
 using osplay::engine::ForeignDisplayMode;
 using osplay::engine::HelperChannel;
 using osplay::engine::HubVirtualDisplays;
+using osplay::engine::VddTarget;
 using osplay::engine::VirtualDisplayHub;
 using osplay::engine::VirtualMonitorConfig;
 namespace helper = osplay::win::helper;
@@ -63,36 +64,52 @@ public:
 /// The desktop: every Enable adds one monitor per device, named after the count so far.
 class FakeModeApplier final : public DisplayModeApplier {
 public:
-    std::vector<std::wstring> monitors;
+    std::vector<VddTarget> monitors;
     std::vector<std::vector<std::wstring>> existing_seen;
     std::vector<VirtualMonitorConfig> applied;
     std::vector<DisplayLog> logs; // the log each apply was given
     std::optional<DisplayError> error;
     std::vector<ForeignDisplayMode> foreign;
     std::vector<ForeignDisplayMode> foreign_seen;
+    std::vector<VddTarget> departing;
+    std::vector<ForeignDisplayMode> restored;
 
-    win::Expected<std::vector<std::wstring>, DisplayError> current_monitors() override {
+    win::Expected<std::vector<VddTarget>, DisplayError> current_monitors() override {
         return monitors;
     }
 
     std::vector<ForeignDisplayMode> foreign_modes() override { return foreign; }
 
-    win::Expected<std::vector<std::wstring>, DisplayError>
-    apply(std::span<const VirtualMonitorConfig> configs, std::span<const std::wstring> existing,
+    void prepare_removal(std::span<const VddTarget> targets, const DisplayLog&) override {
+        departing.assign(targets.begin(), targets.end());
+    }
+
+    void restore_modes(std::span<const ForeignDisplayMode> saved, const DisplayLog&) override {
+        restored.assign(saved.begin(), saved.end());
+    }
+
+    win::Expected<std::vector<VddTarget>, DisplayError>
+    apply(std::span<const VirtualMonitorConfig> configs, std::span<const VddTarget> existing,
           std::span<const ForeignDisplayMode> saved, const DisplayLog& log) override {
-        existing_seen.emplace_back(existing.begin(), existing.end());
+        auto& names_seen = existing_seen.emplace_back();
+        for (const auto& target : existing) {
+            names_seen.push_back(target.gdi_name);
+        }
         applied.assign(configs.begin(), configs.end());
         logs.push_back(log);
         foreign_seen.assign(saved.begin(), saved.end());
         if (error) {
-            return win::Expected<std::vector<std::wstring>, DisplayError>::failure(*error);
+            return win::Expected<std::vector<VddTarget>, DisplayError>::failure(*error);
         }
-        std::vector<std::wstring> names;
+        std::vector<VddTarget> targets;
         for (std::size_t i = 0; i < configs.size(); ++i) {
-            names.push_back(L"DISPLAY" + std::to_wstring(monitors.size() + 1));
-            monitors.push_back(names.back());
+            const auto number = std::to_wstring(monitors.size() + 1);
+            targets.push_back({.instance = L"ROOT\\DISPLAY\\000" + number,
+                               .target_id = 256,
+                               .gdi_name = L"DISPLAY" + number});
+            monitors.push_back(targets.back());
         }
-        return names;
+        return targets;
     }
 };
 
@@ -153,6 +170,28 @@ TEST(VirtualDisplayHub, CreateConfiguresThenEnablesItsDevicesOneByOne) {
     EXPECT_EQ(f.channel->requests[2].command, helper::Command::Enable);
     EXPECT_EQ(f.channel->requests[2].devices, 0b10);
     EXPECT_EQ(f.applier->applied, (std::vector{config(), config(1920)}));
+}
+
+TEST(VirtualDisplayHub, RemembersItsOwnPositionBeforeDisableAndRestoresTheExistingDesktop) {
+    Fixture f;
+    HubVirtualDisplays first(f.hub);
+    HubVirtualDisplays second(f.hub);
+    ASSERT_TRUE(first.create_monitors(std::vector{config()}));
+    ASSERT_TRUE(second.create_monitors(std::vector{config()}));
+    f.applier->monitors.at(1).gdi_name = L"DISPLAY7";
+    f.applier->foreign = {{.instance = L"physical", .target_id = 0, .mode = {}, .x = -2560}};
+    f.channel->on_request = [&](const helper::Command command) {
+        if (command == helper::Command::Disable) {
+            ASSERT_EQ(f.applier->departing.size(), 1U);
+            EXPECT_EQ(f.applier->departing.front().instance, L"ROOT\\DISPLAY\\0002");
+            EXPECT_EQ(f.applier->departing.front().target_id, 256U);
+            f.applier->foreign.front().x = 0;
+        }
+    };
+    EXPECT_TRUE(second.remove_monitors());
+    ASSERT_EQ(f.applier->restored.size(), 1U);
+    EXPECT_EQ(f.applier->restored.front().x, -2560);
+    f.channel->on_request = {};
 }
 
 TEST(VirtualDisplayHub, ASecondSessionGetsFreeDevicesAndLeavesTheFirstAlone) {

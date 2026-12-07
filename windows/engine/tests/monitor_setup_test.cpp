@@ -15,6 +15,7 @@ using osplay::engine::MonitorSetup;
 using osplay::engine::settle_monitor_setup;
 using osplay::engine::ShownMode;
 using osplay::engine::shows_wanted_mode;
+using osplay::engine::VddTarget;
 using osplay::engine::VirtualMonitorConfig;
 using osplay::engine::wanted_refresh_hz;
 using namespace std::chrono_literals;
@@ -37,7 +38,8 @@ public:
         if (refused <= refusals_.size()) {
             return MonitorSetup::failure(refusals_.at(refused - 1));
         }
-        return std::vector<std::wstring>{L"\\\\.\\DISPLAY9"};
+        return std::vector<VddTarget>{
+            {.instance = L"ROOT\\DISPLAY\\0009", .target_id = 256, .gdi_name = L"\\\\.\\DISPLAY9"}};
     }
 
     int calls = 0;
@@ -56,7 +58,8 @@ TEST(MonitorSetup, ReturnsWhatTheFirstTryGives) {
         settle_monitor_setup([&] { return attempts.next(); }, kPatience, kSoon);
 
     ASSERT_TRUE(names.has_value());
-    EXPECT_EQ(names.value(), std::vector<std::wstring>{L"\\\\.\\DISPLAY9"});
+    ASSERT_EQ(names.value().size(), 1U);
+    EXPECT_EQ(names.value().front().gdi_name, L"\\\\.\\DISPLAY9");
     EXPECT_EQ(attempts.calls, 1);
 }
 

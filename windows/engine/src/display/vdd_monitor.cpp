@@ -31,6 +31,18 @@ bool same_adapter(const LUID& left, const LUID& right) {
     return left.HighPart == right.HighPart && left.LowPart == right.LowPart;
 }
 
+bool adapter_matches(const LUID& id, const std::wstring& prefix) {
+    DISPLAYCONFIG_ADAPTER_NAME adapter{
+        .header = {.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
+                   .size = static_cast<UINT32>(sizeof(DISPLAYCONFIG_ADAPTER_NAME)),
+                   .adapterId = id,
+                   .id = 0},
+        .adapterDevicePath = {},
+    };
+    return DisplayConfigGetDeviceInfo(&adapter.header) == ERROR_SUCCESS &&
+           _wcsnicmp(std::data(adapter.adapterDevicePath), prefix.c_str(), prefix.size()) == 0;
+}
+
 /// A cloned target shares a source mode with another path on the desktop.
 bool has_independent_source(const DISPLAYCONFIG_PATH_INFO& path,
                             std::span<const DISPLAYCONFIG_PATH_INFO> active_paths) {
@@ -54,15 +66,7 @@ std::vector<VddTarget> find_targets(const std::wstring& instance,
         }
         const LUID adapter_id =
             scope == VddScope::Any ? path.sourceInfo.adapterId : path.targetInfo.adapterId;
-        DISPLAYCONFIG_ADAPTER_NAME adapter{
-            .header = {.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
-                       .size = static_cast<UINT32>(sizeof(DISPLAYCONFIG_ADAPTER_NAME)),
-                       .adapterId = adapter_id,
-                       .id = 0},
-            .adapterDevicePath = {},
-        };
-        if (DisplayConfigGetDeviceInfo(&adapter.header) != ERROR_SUCCESS ||
-            _wcsnicmp(std::data(adapter.adapterDevicePath), prefix.c_str(), prefix.size()) != 0) {
+        if (!adapter_matches(adapter_id, prefix)) {
             continue;
         }
         if (auto name = source_gdi_name(path)) {
@@ -76,6 +80,15 @@ std::vector<VddTarget> find_targets(const std::wstring& instance,
 }
 
 } // namespace
+
+bool same_vdd_target(const VddTarget& left, const VddTarget& right) {
+    return left.instance == right.instance && left.target_id == right.target_id;
+}
+
+bool matches_vdd_target(const DISPLAYCONFIG_PATH_INFO& path, const VddTarget& target) {
+    return path.targetInfo.id == target.target_id &&
+           adapter_matches(path.targetInfo.adapterId, interface_path_prefix(target.instance));
+}
 
 win::Expected<std::vector<VddTarget>, DisplayError> vdd_targets(VddScope scope) {
     using Result = win::Expected<std::vector<VddTarget>, DisplayError>;

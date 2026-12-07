@@ -17,6 +17,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -30,6 +31,8 @@ struct ForeignDisplayMode {
     std::wstring instance;
     std::uint32_t target_id;
     ShownMode mode;
+    long x = 0;
+    long y = 0;
 };
 
 /// One request/response exchange with the helper service.
@@ -45,18 +48,22 @@ public:
 class DisplayModeApplier {
 public:
     virtual ~DisplayModeApplier() = default;
-    /// GDI names (\\.\DISPLAYn) of the virtual monitors on the desktop now; empty when none is.
-    [[nodiscard]] virtual win::Expected<std::vector<std::wstring>, DisplayError>
+    /// Osplay's active targets before enabling more devices; empty when none is active.
+    [[nodiscard]] virtual win::Expected<std::vector<VddTarget>, DisplayError>
     current_monitors() = 0;
-    /// Modes on other applications' independent virtual displays before the topology changes.
+    /// Modes and positions on independent displays already present before the topology changes.
     [[nodiscard]] virtual std::vector<ForeignDisplayMode> foreign_modes() = 0;
     /// Waits for configs.size() monitors that are not in `existing`, makes sure of their modes
-    /// in that order and returns their names in it. A monitor that already shows its mode is not
+    /// in that order and returns the targets. A monitor that already shows its mode is not
     /// set again; one that has not arrived yet, or whose mode change did not take, is tried again
     /// (monitor_setup.hpp). Restores modes Windows changes on the existing foreign targets.
-    [[nodiscard]] virtual win::Expected<std::vector<std::wstring>, DisplayError>
-    apply(std::span<const VirtualMonitorConfig> configs, std::span<const std::wstring> existing,
+    [[nodiscard]] virtual win::Expected<std::vector<VddTarget>, DisplayError>
+    apply(std::span<const VirtualMonitorConfig> configs, std::span<const VddTarget> existing,
           std::span<const ForeignDisplayMode> foreign, const DisplayLog& log) = 0;
+    /// Saves the departing targets' positions and removes only their active desktop paths.
+    virtual void prepare_removal(std::span<const VddTarget> targets, const DisplayLog& log) = 0;
+    virtual void restore_modes(std::span<const ForeignDisplayMode> foreign,
+                               const DisplayLog& log) = 0;
 };
 
 class VirtualDisplayHub {
@@ -71,7 +78,8 @@ public:
     [[nodiscard]] win::Expected<std::vector<std::wstring>, DisplayError>
     create_monitors(const void* owner, std::span<const VirtualMonitorConfig> configs,
                     const DisplayLog& log);
-    [[nodiscard]] win::Status<DisplayError> remove_monitors(const void* owner);
+    [[nodiscard]] win::Status<DisplayError> remove_monitors(const void* owner,
+                                                            const DisplayLog& log = {});
     [[nodiscard]] win::Expected<VirtualMonitorStatus, DisplayError> status();
     /// Devices no owner uses; read without waiting for a create in progress.
     [[nodiscard]] std::size_t free_monitors() const;
@@ -80,10 +88,11 @@ private:
     struct Slot {
         const void* owner = nullptr; // nullptr: free
         VirtualMonitorConfig config;
+        std::optional<VddTarget> target;
     };
 
     /// Disables the owner's devices and frees them (also when the helper failed).
-    win::Status<DisplayError> release(const void* owner);
+    win::Status<DisplayError> release(const void* owner, const DisplayLog& log);
     void forget(const void* owner);
     [[nodiscard]] std::uint8_t devices_of(const void* owner) const;
     [[nodiscard]] std::vector<VirtualMonitorConfig> modes_in_use() const;

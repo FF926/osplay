@@ -3,10 +3,11 @@
 #include "../engine_tunables.hpp"
 
 #include <iterator>
+#include <utility>
 
 namespace osplay::engine {
 
-std::optional<std::vector<DISPLAYCONFIG_PATH_INFO>> active_display_paths() {
+std::optional<ActiveDisplayConfig> active_display_config() {
     for (int attempt = 0; attempt < kDisplayConfigQueryAttempts; ++attempt) {
         UINT32 path_count = 0;
         UINT32 mode_count = 0;
@@ -20,11 +21,19 @@ std::optional<std::vector<DISPLAYCONFIG_PATH_INFO>> active_display_paths() {
                                                &mode_count, modes.data(), nullptr);
         if (result == ERROR_SUCCESS) {
             paths.resize(path_count);
-            return paths;
+            modes.resize(mode_count);
+            return ActiveDisplayConfig{.paths = std::move(paths), .modes = std::move(modes)};
         }
         if (result != ERROR_INSUFFICIENT_BUFFER) {
             return std::nullopt;
         }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::vector<DISPLAYCONFIG_PATH_INFO>> active_display_paths() {
+    if (auto config = active_display_config()) {
+        return std::move(config->paths);
     }
     return std::nullopt;
 }
@@ -43,7 +52,8 @@ std::optional<std::wstring> source_gdi_name(const DISPLAYCONFIG_PATH_INFO& path)
     return std::wstring(std::data(source.viewGdiDeviceName));
 }
 
-std::wstring target_friendly_name(const DISPLAYCONFIG_PATH_INFO& path) {
+namespace {
+std::optional<DISPLAYCONFIG_TARGET_DEVICE_NAME> target_name(const DISPLAYCONFIG_PATH_INFO& path) {
     DISPLAYCONFIG_TARGET_DEVICE_NAME target{
         .header = {.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
                    .size = static_cast<UINT32>(sizeof(DISPLAYCONFIG_TARGET_DEVICE_NAME)),
@@ -58,9 +68,20 @@ std::wstring target_friendly_name(const DISPLAYCONFIG_PATH_INFO& path) {
         .monitorDevicePath = {},
     };
     if (DisplayConfigGetDeviceInfo(&target.header) != ERROR_SUCCESS) {
-        return {};
+        return std::nullopt;
     }
-    return {std::data(target.monitorFriendlyDeviceName)};
+    return target;
+}
+} // namespace
+
+std::wstring target_friendly_name(const DISPLAYCONFIG_PATH_INFO& path) {
+    const auto target = target_name(path);
+    return target ? std::wstring(std::data(target->monitorFriendlyDeviceName)) : std::wstring{};
+}
+
+std::wstring target_monitor_path(const DISPLAYCONFIG_PATH_INFO& path) {
+    const auto target = target_name(path);
+    return target ? std::wstring(std::data(target->monitorDevicePath)) : std::wstring{};
 }
 
 } // namespace osplay::engine

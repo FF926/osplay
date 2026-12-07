@@ -1,17 +1,17 @@
 #pragma once
 
+#include "vdd_monitor.hpp"
 #include "virtual_display_provider.hpp"
 
 #include <chrono>
 #include <cstdint>
 #include <functional>
-#include <string>
 #include <vector>
 
 namespace osplay::engine {
 
-/// GDI names of monitors on the desktop, or why none could be given.
-using MonitorSetup = win::Expected<std::vector<std::wstring>, DisplayError>;
+/// Newly prepared monitor targets, or why none could be given.
+using MonitorSetup = win::Expected<std::vector<VddTarget>, DisplayError>;
 
 /// A monitor's rate as the session asked for it, in whole hertz (it asks in millihertz).
 [[nodiscard]] std::uint32_t wanted_refresh_hz(const VirtualMonitorConfig& config);

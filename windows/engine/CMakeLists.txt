@@ -51,7 +51,7 @@ if(WIN32)
         PUBLIC osplay::core
         PRIVATE osplay_engine_logic osplay::win_platform osplay::warnings user32 gdi32 ole32 bcrypt d3d11 d2d1 dwrite dxgi
             mfplat mfuuid propsys winmm wmcodecdspuuid shcore
-            crypt32 dnsapi shell32 cfgmgr32 winusb)
+            advapi32 crypt32 dnsapi shell32 cfgmgr32 winusb)
     set_target_properties(osplay_engine PROPERTIES
         OUTPUT_NAME OsplayEngine
         CXX_EXTENSIONS OFF)
